@@ -5,6 +5,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Rewritten in C++. The viewer no longer contains a browser.
+
+### Added
+
+- Linux.
+- Selecting text across the document, with double-click for a word and triple-click for a paragraph.
+- Back and forward through linked documents: `Alt+Left`, `Alt+Right`, or the side mouse buttons.
+- `--pdf out.pdf` on the command line.
+- Files in UTF-16 and Latin-1 are read correctly.
+
+### Changed
+
+- Starts in about 0.03 s instead of 0.24 s, uses about 9 MB of memory, and the download is one
+  0.5 MB file instead of 95 MB.
+- There is no installer. The `.exe` is the program, and the menu adds it to "Open with". Uninstall an
+  earlier version from Windows Settings.
+- The menu bar is now the "..." button in the toolbar. `F10` opens it.
+- Each file opens in its own window.
+- Settings moved to `settings.txt`. Settings from earlier versions are not carried over.
+
+### Removed
+
+- SVG pictures on Windows, animated GIFs (the first frame is shown), and HTML beyond common tags.
+- Screen reader support, which came with the browser.
+
 ## [0.1.2] - 2026-08-07
 
 ### Changed
@@ -50,6 +77,7 @@ First release.
 - Windows installer and portable executable, built in GitHub Actions and published with SHA-256
   sums, a virus scan report and a build provenance attestation.
 
+[unreleased]: https://github.com/chryaner/light-md-viewer/compare/v0.1.2...HEAD
 [0.1.2]: https://github.com/chryaner/light-md-viewer/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/chryaner/light-md-viewer/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/chryaner/light-md-viewer/releases/tag/v0.1.0

@@ -2,31 +2,49 @@ name: CI
 
 on:
   push:
-    # Tags as well as main, for the same reason as in security.yml: a tag can point at a commit
-    # that never landed on main, and that is the commit a release is built from.
     branches: [main]
     tags: ['v*']
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  check:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-
-      - run: npm ci
-      - run: npm run vendor
-      - run: npm run lint
-      - run: npm test
-
-      # Boots the real Electron app: it must reach ready-to-show and exit cleanly. The app only
-      # quits from inside ready-to-show, so a regression that never fires it would otherwise hang
-      # here until the six-hour job limit instead of failing in seconds.
+      - run: cmake -S . -B out -A x64
+      - run: cmake --build out --config Release --target light-md-viewer tests
+      - run: out/Release/tests.exe
+      # Opens a real window, draws the document, and exits.
       - name: Smoke test
-        timeout-minutes: 5
-        run: npx electron . --smoke
+        timeout-minutes: 2
+        run: |
+          $p = Start-Process out/Release/light-md-viewer.exe 'README.md --smoke' -PassThru -Wait -RedirectStandardOutput smoke.txt
+          Get-Content smoke.txt
+          if ($p.ExitCode -ne 0 -or -not (Select-String ready smoke.txt)) { exit 1 }
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libx11-dev libcairo2-dev libpango1.0-dev xvfb
+      - run: cmake -S . -B out && cmake --build out --target light-md-viewer tests -j
+      - run: out/tests
+      - name: Smoke test
+        timeout-minutes: 2
+        run: xvfb-run -a out/light-md-viewer README.md --smoke
+      - name: Fuzz with sanitizers
+        run: tests/fuzz.sh 500
+
+  # third_party/md4c is a copy. This proves it is still the release it says it is.
+  vendored:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL https://github.com/mity/md4c/archive/refs/tags/release-0.5.2.tar.gz | tar xz -C "$RUNNER_TEMP"
+          for f in md4c.c md4c.h entity.c entity.h; do
+            diff --strip-trailing-cr "$RUNNER_TEMP/md4c-release-0.5.2/src/$f" "third_party/md4c/$f"
+          done

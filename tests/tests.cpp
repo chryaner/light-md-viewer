@@ -1,0 +1,358 @@
+// Unit tests, plus a headless renderer that needs no window:
+//   tests                              run the tests
+//   tests --shot in.md out W H [ops]   draw the app to an image (.bmp on Windows, .png on Linux)
+//   tests --bench in.md                time parsing, layout and painting
+//   tests --fuzz N in.md...            throw N damaged documents at everything (see fuzz.sh)
+// ops are words: down:N end outline find:TEXT enter theme:1|2 zoom:N width:N click:X,Y move:X,Y drag:X,Y,X,Y menu
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "../src/app.h"
+
+#ifdef _WIN32
+#include "../src/win.h"
+#else
+#include "../src/linux.h"
+#endif
+
+static std::string clip, opened_url, last_message, last_title;
+static bool slurp(const std::string& p, std::string& out) {
+  FILE* f = fopen(p.c_str(), "rb");
+  if (!f) return false;
+  char buf[65536];
+  out.clear();
+  for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) out.append(buf, n);
+  fclose(f);
+  return true;
+}
+
+namespace host {
+void invalidate() {}
+void set_title(const std::string& s) { last_title = s; }
+void set_cursor(PointerKind) {}
+void set_timer(TimerId, int) {}
+void open_dialog(DialogKind, const std::string&) {}
+void open_url(const std::string& u) { opened_url = u; }
+void set_clipboard(const std::string& s) { clip = s; }
+std::string get_clipboard() { return clip; }
+void watch(const std::string&) {}
+bool system_dark() { return false; }
+void theme_changed(bool) {}
+void message(const std::string& s, bool) { last_message = s; }
+void print() {}
+bool export_pdf(const std::string&) { return false; }
+bool register_types(bool, std::string&) { return true; }
+void quit() {}
+bool read_file(const std::string& p, std::string& out) { return slurp(p, out); }
+bool write_file(const std::string&, const std::string&) { return true; }
+std::string settings_path() { return ""; }
+std::string full_path(const std::string& p) { return p; }
+}  // namespace host
+
+static int failed = 0, ran = 0;
+#define CHECK(x) do { ran++; if (!(x)) { failed++; printf("%s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
+
+static std::string leaf(const Doc& d, Kind k, int nth = 0) {
+  for (const Node& n : d.nodes) if (n.kind == k && nth-- == 0) return d.text.substr(n.off, n.len);
+  return "(none)";
+}
+
+static int count(const Doc& d, Kind k) {
+  int n = 0;
+  for (const Node& x : d.nodes) n += x.kind == k;
+  return n;
+}
+
+static void test_util() {
+  CHECK(fold("AbÇЖ") == "abçж");
+  CHECK(fold("İ").size() == 2);
+  auto m = find_all(fold("Zebra zebra ZEBRA"), "zEbRa", 0);
+  CHECK(m.size() == 3 && m[2].off == 12);
+  CHECK(find_all("aaaa", "aa", 0).size() == 2);
+  CHECK(find_all("a.b axb", "a.b", 0).size() == 1);
+  CHECK(find_all("abc", "", 0).empty());
+  CHECK(slugify("Hello, World!") == "hello-world");
+  CHECK(slugify("C++ & Rust") == "c--rust");
+  CHECK(slugify("Größe") == "größe");
+  CHECK(percent_decode("a%20b%zz") == "a b%zz");
+  CHECK(is_web_url("https://a.b/c") && is_web_url("HTTP://x"));
+  CHECK(!is_web_url("javascript:alert(1)") && !is_web_url("file:///c:/x.exe") && !is_web_url("https://a b"));
+  CHECK(is_viewable("x.MD") && is_viewable("a.txt") && !is_viewable("a.md.exe") && !is_viewable(".md"));
+
+  // A reference that would leave the machine must never become a path.
+  for (const char* bad : {"//host/x.png", "\\\\host\\x.png", "/\\host/x.png", "\\/host/x", "%5C%5Chost%5Cx.png", "%2F%2Fhost/x",
+                          "file://host/x.png", "http://h/x.png", "data:image/png;base64,AA", "", "#frag", "a%00.png"})
+    CHECK(resolve_local("C:\\docs", std::string(bad)) == "");
+#ifdef _WIN32
+  CHECK(resolve_local("C:\\docs", "img/a%20b.png?x#y") == "C:\\docs\\img/a b.png");
+  CHECK(resolve_local("C:\\docs", "/root.png") == "C:/root.png");
+  CHECK(resolve_local("C:\\docs", "file:///D:/a.png") == "D:/a.png");
+  CHECK(resolve_local("\\\\srv\\share", "/x.png") == "");
+#else
+  CHECK(resolve_local("/docs", "img/a%20b.png?x#y") == "/docs/img/a b.png");
+  CHECK(resolve_local("/docs", "/root.png") == "/root.png");
+#endif
+}
+
+static void test_parse() {
+  Doc d = parse("# One\n\ntext **bold** `code` [l](http://x)\n\n# One\n");
+  CHECK(d.headings.size() == 2 && d.anchors.count("one") && d.anchors.count("one-1"));
+  CHECK(leaf(d, K_PARA) == "text bold code l");
+  CHECK(d.links.size() == 1 && d.links[0] == "http://x");
+
+  d = parse("---\ntitle: x\n---\n# H\n");
+  CHECK(leaf(d, K_FRONT) == "title: x" && leaf(d, K_HEAD) == "H" && d.front_len == 9);
+  d = parse("\xEF\xBB\xBF---\r\na: 1\r\n---\r\nbody");
+  CHECK(leaf(d, K_FRONT) == "a: 1" && leaf(d, K_PARA) == "body");
+  d = parse("---\n\nnot closed\n");
+  CHECK(count(d, K_FRONT) == 0 && count(d, K_RULE) == 1);
+
+  d = parse("- [x] a\n- [ ] b\n  - c\n");
+  CHECK(count(d, K_ITEM) == 3 && leaf(d, K_PARA, 2) == "c");
+  int done = 0, open = 0;
+  for (auto& n : d.nodes) { done += n.task == 1; open += n.task == 0; }
+  CHECK(done == 1 && open == 1);
+
+  d = parse("|a|b|\n|-|:-:|\n|1|2|\n");
+  CHECK(count(d, K_CELL) == 4 && leaf(d, K_CELL, 3) == "2");
+  d = parse("```js\nlet x = 1;\n\n```\n");
+  CHECK(leaf(d, K_CODE) == "let x = 1;\n" && d.runs[0].tok == T_KEYWORD);
+  d = parse("a &amp; b &copy; &#65; &bogus;");
+  CHECK(leaf(d, K_PARA) == "a & b \xC2\xA9 A &bogus;");
+
+  d = parse("<h1 align=\"center\"><img src=\"a.png\" width=\"26\"> Title</h1>\n\npara\n");
+  CHECK(d.images.size() == 1 && d.images[0].w == 26 && d.headings.size() == 1 && d.headings[0].text == "Title");
+  d = parse("x <b>y</b><br>z <script>alert(1)</script>\n\n<script>\nevil()\n</script>\n\n<!-- hidden -->\n");
+  CHECK(leaf(d, K_PARA).find("y\nz") != std::string::npos && d.text.find("evil") == std::string::npos && d.text.find("hidden") == std::string::npos);
+  d = parse("- item\n  <div>in</div>\n- next <i>it</i>\n");
+  CHECK(d.text.find("next it") != std::string::npos);
+  d = parse("![alt *t*](p.png)");
+  CHECK(d.images.size() == 1 && d.images[0].alt == "alt t");
+
+  CHECK(leaf(parse("caf\xE9"), K_PARA) == "caf\xC3\xA9");
+  CHECK(leaf(parse(std::string("\xFF\xFEh\0i\0", 6)), K_PARA) == "hi");
+
+  parse(std::string(200000, '>'));
+  parse(std::string(50000, '['));
+  parse(std::string("\xFF\xFE\x00\x80 # \xC0", 9));
+  std::string nested;
+  for (int i = 0; i < 2000; i++) nested += std::string(i * 2 % 4000, ' ') + "- x\n";
+  Doc deep = parse(nested);
+  std::vector<Image> none;
+  layout(deep, none, {0, 300, 0, 0, 1, false});
+}
+
+static void test_settings() {
+  Settings s;
+  s.load("theme 2\nzoom 99\nwindow 1 2 800 600\nrecent /a b.md\njunk\nplace 40 /a b.md\r\nwidth x\n");
+  CHECK(s.theme == 2 && s.zoom == 0 && s.width == 1 && s.win[2] == 800);
+  CHECK(s.recent.size() == 1 && s.recent[0] == "/a b.md" && s.place("/a b.md") == 40);
+  Settings t;
+  t.load(s.save());
+  CHECK(t.save() == s.save());
+  for (int i = 0; i < 20; i++) s.add_recent("/f" + std::to_string(i));
+  s.add_recent("/f15");
+  CHECK(s.recent.size() == 10 && s.recent[0] == "/f15");
+}
+
+static void put_file(const char* name, const std::string& s) { FILE* f = fopen(name, "wb"); fwrite(s.data(), 1, s.size(), f); fclose(f); }
+
+static void test_app() {
+  std::string long_text = "# Top\n\ncopy me\n\n";
+  for (int i = 0; i < 200; i++) long_text += "Paragraph " + std::to_string(i) + (i % 50 == 0 ? " zebra" : "") + "\n\n";
+  put_file("t_one.md", long_text + "## End\n");
+  put_file("t_two.md", "zebra zebra zebra [up](t_one.md#end) <a href=\"calc.exe\">x</a>\n\n```\ncopy\n```\n");
+  App a;
+  a.start("");
+  a.resize(900, 700, 1);
+  CHECK(a.open("t_one.md") && last_title.find("t_one.md") == 0);
+  a.key(KEY_NONE, 'f', WITH_CTRL);
+  for (const char* c : {"z", "e", "b"}) a.text(c);
+  CHECK(a.find_status() == "1/4");
+  a.key(KEY_ENTER, 0, 0);
+  CHECK(a.find_status() == "2/4" && a.scroll_y() > 0);
+  a.key(KEY_ENTER, 0, WITH_SHIFT);
+  a.key(KEY_ENTER, 0, WITH_SHIFT);
+  CHECK(a.find_status() == "4/4");
+  a.key(KEY_BACKSPACE, 0, WITH_CTRL);
+  for (const char* c : {"c", "o", "p", "y"}) a.text(c);
+  CHECK(a.find_status() == "1/1");
+  a.key(KEY_ESC, 0, 0);
+
+  a.key(KEY_END, 0, 0);
+  int end = a.scroll_y();
+  put_file("t_one.md", long_text + "## End\n\nmore\n");
+  a.file_changed();
+  CHECK(a.scroll_y() == end);
+  CHECK(a.open("t_two.md") && a.scroll_y() == 0);
+  a.navigate(-1);
+  CHECK(a.path == "t_one.md" && a.scroll_y() > 0);
+  a.navigate(1);
+  CHECK(a.path == "t_two.md");
+  a.key(KEY_NONE, 'a', WITH_CTRL);
+  a.key(KEY_NONE, 'c', WITH_CTRL);
+  CHECK(clip.find("zebra zebra zebra up x") == 0);
+  CHECK(!a.open("t_one.exe") && a.path == "t_two.md");
+  std::string saved = a.closing("recent /other.md\n");
+  CHECK(saved.find("recent t_two.md\nrecent t_one.md\nrecent /other.md") != std::string::npos);
+  a.paginate(600, 800, 1);
+  CHECK(a.page_count() == 1);
+  a.open("t_one.md");
+  a.paginate(600, 800, 1);
+  CHECK(a.page_count() > 5);
+  remove("t_one.md");
+  remove("t_two.md");
+}
+
+static void drive(App& a, int argc, char** argv) {
+  for (int i = 0; i < argc; i++) {
+    std::string op = argv[i], v;
+    size_t c = op.find(':');
+    if (c != std::string::npos) { v = op.substr(c + 1); op.resize(c); }
+    int n[4] = {atoi(v.c_str())};
+    sscanf(v.c_str(), "%d,%d,%d,%d", n, n + 1, n + 2, n + 3);
+    if (op == "down") a.wheel(450, 300, 0, (float)-atof(v.c_str()), 0);
+    else if (op == "end") a.key(KEY_END, 0, 0);
+    else if (op == "outline") a.key(KEY_NONE, 'o', WITH_CTRL | WITH_SHIFT);
+    else if (op == "menu") a.key(KEY_MENU, 0, 0);
+    else if (op == "enter") a.key(KEY_ENTER, 0, 0);
+    else if (op == "find") { a.key(KEY_NONE, 'f', WITH_CTRL); a.text(v); }
+    else if (op == "zoom") a.wheel(450, 300, 0, (float)n[0], WITH_CTRL);
+    else if (op == "move") a.mouse_move(n[0], n[1]);
+    else if (op == "click") { a.mouse_move(n[0], n[1]); a.mouse_down(n[0], n[1], 1, 0); a.mouse_up(n[0], n[1]); }
+    else if (op == "drag") { a.mouse_down(n[0], n[1], 1, 0); a.mouse_move(n[2], n[3]); a.mouse_up(n[2], n[3]); }
+  }
+}
+
+static int shot(int argc, char** argv) {
+  App a;
+  std::string set;
+  float scale = 1;
+  for (int i = 4; i < argc; i++) {
+    if (!strncmp(argv[i], "theme:", 6)) set += "theme " + std::string(argv[i] + 6) + "\n";
+    if (!strncmp(argv[i], "width:", 6)) set += "width " + std::string(argv[i] + 6) + "\n";
+    if (!strncmp(argv[i], "scale:", 6)) scale = (float)atof(argv[i] + 6);
+  }
+  a.start(set);
+  int w = atoi(argv[2]), h = atoi(argv[3]);
+  a.resize(w, h, scale);
+  if (strcmp(argv[0], "-") && !a.open(argv[0])) { puts(last_message.c_str()); return 1; }
+  a.timer(TIMER_IMAGES);
+  a.timer(TIMER_IMAGES);
+  drive(a, argc - 4, argv + 4);
+#ifdef _WIN32
+  WinCanvas c;
+  c.size(w, h);
+  a.paint(c);
+  GdiFlush();
+  BITMAPFILEHEADER fh = {0x4D42, (DWORD)(54 + w * h * 4), 0, 0, 54};
+  BITMAPINFOHEADER ih = {40, w, -h, 1, 32, BI_RGB};
+  FILE* f = fopen(argv[1], "wb");
+  if (!f) return 1;
+  fwrite(&fh, 14, 1, f);
+  fwrite(&ih, 40, 1, f);
+  fwrite(c.bits, 4, (size_t)w * h, f);
+  fclose(f);
+#else
+  CairoCanvas c;
+  c.size(w, h);
+  a.paint(c);
+  if (cairo_surface_write_to_png(c.surface, argv[1])) return 1;
+#endif
+  return 0;
+}
+
+static int bench(const char* file) {
+  using clock = std::chrono::steady_clock;
+  auto ms = [](clock::time_point a) { return std::chrono::duration<double, std::milli>(clock::now() - a).count(); };
+  std::string s;
+  if (!slurp(file, s)) return 1;
+  auto t = clock::now();
+  Doc d = parse(s);
+  printf("%zu bytes: parse %.2f ms", s.size(), ms(t));
+  std::vector<Image> im(d.images.size());
+  t = clock::now();
+  Layout l = layout(d, im, {28, 704, 56, 96, 1, false});
+  printf(", first layout %.2f ms", ms(t));
+  t = clock::now();
+  l = layout(d, im, {28, 704, 56, 96, 1, false});
+  printf(", again %.2f ms", ms(t));
+  App a;
+  a.start("");
+  a.resize(900, 800, 1);
+  a.open(file);
+#ifdef _WIN32
+  WinCanvas c;
+#else
+  CairoCanvas c;
+#endif
+  c.size(900, 800);
+  a.paint(c);
+  t = clock::now();
+  for (int i = 0; i < 50; i++) { a.wheel(400, 400, 0, -3, 0); a.paint(c); }
+  printf(", scroll frame %.2f ms\n", ms(t) / 50);
+  return 0;
+}
+
+static int fuzz(int rounds, int argc, char** argv) {
+  static const char* bits[] = {"[", "](", "![", "`", "```\n", "|", "\n|-|-|\n", "> ", "- ", "\n\n", "<", ">", "<div align=center>", "</div>", "<h1>",
+                               "</h1>", "<img src=\"x\" width=\"9999\">", "&#x1F600;", "**", "_", "~~", "\xF0\x9F\x91\xA8\xE2\x80\x8D", "\xC3", "\xFF",
+                               "---\n", "    ", "\t", "1. ", "<pre>", "<a href=x>", "<script>", "<!--", "\r\n", "- [x] "};
+  srand(1);
+  std::vector<std::string> seeds(argc);
+  for (int i = 0; i < argc; i++) if (!slurp(argv[i], seeds[i])) return 1;
+  for (int r = 0; r < rounds; r++) {
+    std::string s = seeds[rand() % argc];
+    if (s.size() > 20000) s = s.substr(rand() % (s.size() - 20000), 20000);
+    for (int n = 1 + rand() % 40; n--;) {
+      size_t at = rand() % (s.size() + 1);
+      if (rand() % 3 == 0) s.erase(at, rand() % 60);
+      else if (rand() % 2) s.insert(at, bits[rand() % (sizeof bits / sizeof *bits)]);
+      else s.insert(at, s.substr(rand() % (s.size() + 1), rand() % 80));
+    }
+    put_file("t_fuzz.md", s);
+    App a;
+    a.start(rand() % 2 ? "outline 1\n" : "theme 2\nwidth 3\n");
+    a.resize(200 + rand() % 1500, 100 + rand() % 900, 0.5f + rand() % 4);
+    a.open("t_fuzz.md");
+#ifdef _WIN32
+    WinCanvas c;
+#else
+    CairoCanvas c;
+#endif
+    c.size(900, 700);
+    for (int i = 0; i < 12; i++) {
+      int x = rand() % 900, y = rand() % 700;
+      switch (rand() % 7) {
+        case 0: a.mouse_down(x, y, 1 + rand() % 3, 0); a.mouse_move(y, x); a.mouse_up(y, x); break;
+        case 1: a.wheel(x, y, (float)(rand() % 5 - 2), (float)(rand() % 9 - 4), 0); break;
+        case 2: a.key(KEY_NONE, 'f', WITH_CTRL); a.text("e"); a.key(KEY_ENTER, 0, 0); break;
+        case 3: a.wheel(x, y, 0, 1, WITH_CTRL); break;
+        case 4: a.key(KEY_END, 0, 0); a.mouse_move(x, y); break;
+        case 5: a.resize(200 + rand() % 900, 100 + rand() % 700, 1); break;
+        case 6: a.key(KEY_NONE, 'a', WITH_CTRL); a.selected_text(); break;
+      }
+      a.paint(c);
+    }
+    a.paginate(500 + rand() % 500, 700, 1);
+    for (int i = 0; i < a.page_count(); i++) a.paint_page(c, i);
+  }
+  remove("t_fuzz.md");
+  printf("%d rounds\n", rounds);
+  return 0;
+}
+
+int main(int argc, char** argv) {
+  if (argc > 3 && !strcmp(argv[1], "--fuzz")) return fuzz(atoi(argv[2]), argc - 3, argv + 3);
+  if (argc > 5 && !strcmp(argv[1], "--shot")) return shot(argc - 2, argv + 2);
+  if (argc > 2 && !strcmp(argv[1], "--bench")) return bench(argv[2]);
+  test_util();
+  test_parse();
+  test_settings();
+  test_app();
+  printf("%d checks, %d failed\n", ran, failed);
+  return failed != 0;
+}
