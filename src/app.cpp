@@ -123,9 +123,10 @@ void App::file_changed() {
     return;
   }
   host::set_title(base_name(path) + " \xE2\x80\x94 Light MD Viewer");
-  auto lost = std::find(gone.begin(), gone.end(), path);
+  auto lost = std::remove(gone.begin(), gone.end(), path);
   if (lost != gone.end()) {
-    gone.erase(lost);
+    gone.erase(lost, gone.end());
+    if (menu_open) close_menu();  // its recent files are about to move
     opened.push_back(path);
     settings.add_recent(path);
   }
@@ -301,7 +302,7 @@ void App::run(Cmd c) {
       host::message(msg, !ok);
       break;
     }
-    case C_CLEAR_RECENT: settings.recent.clear(); opened.clear(); cleared = true; break;
+    case C_CLEAR_RECENT: settings.recent.clear(); opened.clear(); gone.clear(); cleared = true; break;
     case C_ABOUT: host::message("Light MD Viewer " VERSION "\nA read-only Markdown viewer.\n\nParser: MD4C, \xC2\xA9 Martin Mit\xC3\xA1\xC5\xA1, MIT licence.", false); break;
     case C_EXIT: host::quit(); break;
     case C_MENU: menu_open ? close_menu() : open_menu(); break;

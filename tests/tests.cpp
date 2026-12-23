@@ -124,6 +124,10 @@ static void test_parse() {
   d = parse("|a|b|c|d|\n|-|-|:-:|-:|\n|1||3|4|\n||2||**y**|\n5||`7`|8\n|| |e\\|f|g|\n");
   CHECK(cell("1") == 0 && cell("3") == 21 && cell("4") == 32 && cell("2") == 10 && cell("y") == 32);
   CHECK(cell("5") == 0 && cell("7") == 21 && cell("8") == 32 && cell("e|f") == 21 && cell("g") == 32);
+  d = parse("|a|b|\r|-|-|\r|1|2|\r|3|4|\r");
+  CHECK(cell("2") == 10 && cell("4") == 10);
+  d = parse("|a|b|\n|-|-|\n|[x](a.md \"a\\|b\")|y|\n");
+  CHECK(cell("x") == 0 && cell("y") == 10);
   d = parse("```js\nlet x = 1;\n\n```\n");
   CHECK(leaf(d, K_CODE) == "let x = 1;\n" && d.runs[0].tok == T_KEYWORD);
   d = parse("a &amp; b &copy; &#65; &bogus;");
@@ -205,6 +209,10 @@ static void test_regressions() {
   CHECK(leaf(d, K_PARA, 1) == "after");
   d = parse("<div>\n<style>\n.a { }\n\n.b { color: blue }\n\n    .c { }\n</style>\n</div>\n\nafter\n");
   CHECK(d.text.find("blue") == std::string::npos && d.text.find("after") != std::string::npos && count(d, K_CODE) == 0);
+  d = parse("one <script> x\n\nafter\n\ntwo <script> y\n\nvisible\n");
+  CHECK(d.text.find("after") != std::string::npos && d.text.find("visible") != std::string::npos);
+  d = parse("<div>\n<style>\n.a { }\n\n    .b { }\n    </style>\n\nvisible\n");
+  CHECK(d.text.find("visible") != std::string::npos && d.text.find(".b") == std::string::npos);
   d = parse("a <img\nsrc=\"l.png\"\nwidth=\"20\"> b <!-- x\ny > z --> c");
   CHECK(d.images.size() == 1 && d.images[0].w == 20 && leaf(d, K_PARA) == "a \xEF\xBF\xBC b  c");
   d = parse("<a href=\"http://x/?a=1&amp;b=2\">s</a> <img src=x alt=\"Q&amp;A\">");
@@ -259,7 +267,9 @@ static void test_regressions() {
   d = parse(many + "\n|p||q|\n");
   CHECK(d.nodes.size() < 600000 && d.nodes.back().kind == K_CELL && d.nodes.back().num == 2);
   l = layout(d, none, {0, 800, 0, 0, 1, false});
-  CHECK(!l.frags.empty());
+  CHECK(!l.frags.empty() && d.text.size() < 600000);
+  for (int i = 0; i < 20000; i++) many += "\n|p";
+  CHECK(layout(parse(many), none, {0, 800, 0, 0, 1, false}).decos.size() < 1100000);
 
   put_file("t_long.md", "# " + std::string(50000, 'a') + "\n\n" + std::string(200000, 'b') + "\n\na");
   App a;

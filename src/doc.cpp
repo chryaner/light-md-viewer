@@ -95,7 +95,9 @@ struct Builder {
   int column_was = 0;      // of the last cell with text
   std::vector<Align> columns;
   const char *src = nullptr, *src_end = nullptr, *at = nullptr;  // `at` is how far parsing has come
-  const char* skip_to = nullptr;
+  const char* skip_to = nullptr;  // the tag that will end `skip`
+  bool no_script_end = false, no_style_end = false;
+  int width = 0;           // columns of the current table
   uint32_t line0 = 0, col = 0;  // where the current line of code starts, and its width so far
   bool pre = false;
 
@@ -261,7 +263,7 @@ struct Builder {
     size_t i = closing, e = i;
     while (e < t.size() && (is_alpha(t[e]) || is_digit(t[e]))) e++;
     std::string n = lower(t.substr(i, e - i));
-    if (n == "script" || n == "style") { if (!closing) skip = "</" + n; return; }
+    if (n == "script" || n == "style") { if (!closing) { skip = "</" + n; skip_to = nullptr; } return; }
     element(t, n, closing);
     std::string id = closing ? "" : attr(t, "id");
     if (!id.empty()) d.anchors.emplace(id, (uint32_t)d.text.size());
@@ -361,15 +363,26 @@ struct Builder {
     raw_html(s.data(), s.size());
   }
 
+  // A script can run on past a blank line, which ends the block. One that never closes hides nothing more.
+  void settle_skip() {
+    if (skip.empty()) return;
+    bool& never = skip == "</script" ? no_script_end : no_style_end;
+    if (!skip_to && !never) {
+      skip_to = std::search(at, src_end, skip.begin(), skip.end(), [](char a, char b) { return lower(a) == b; });
+      never = skip_to == src_end;
+    }
+    if (never || at > skip_to) skip.clear();
+  }
+
   void end_text() {
     flush_span();
-    // A script can run on past a blank line, which ends the block. One that never closes hides nothing more.
-    if (!skip.empty() && at >= skip_to) {
-      skip_to = std::search(at, src_end, skip.begin(), skip.end(), [](char a, char b) { return lower(a) == b; });
-      if (skip_to == src_end) skip.clear();
-      else skip_to++;
-    }
+    settle_skip();
     bold = italic = code = strike = 0;
+  }
+
+  const char* line_start(const char* s) const {
+    while (s > src && s[-1] != '\n' && s[-1] != '\r') s--;
+    return s;
   }
 
   // MD4C passes over an empty cell written '||', and what follows would slip one column to the left.
@@ -377,11 +390,12 @@ struct Builder {
   void place_cell(const char* s) {
     if (placed || leaf < 0 || d.nodes[leaf].kind != K_CELL) return;
     const char* from = at;
-    if (row_start) for (from = s; from > src && from[-1] != '\n';) from--;
-    if (from > s) return;
-    int bars = (int)std::count(from, s, '|'), c = row_start ? std::max(0, bars - 1) : column_was + bars;
+    if (row_start) from = line_start(s);
+    int bars = 0;
+    for (const char* p = from; p < s; p++) { if (*p == '\\') p++; else bars += *p == '|'; }
+    int c = row_start ? std::max(0, bars - 1) : column_was + bars;
     Node& n = d.nodes[leaf];
-    n.num = std::max(n.num, c);
+    n.num = std::max(n.num, std::min(c, width - 1));
     column_was = n.num;
     column = n.num + 1;
     placed = true;
@@ -403,6 +417,7 @@ struct Builder {
     row.last = before;
     (before >= 0 ? d.nodes[before].next : row.child) = -1;
     d.nodes.pop_back();
+    d.text.pop_back();
   }
 
   // Code keeps its columns: a tab becomes the spaces up to the next stop, and is remembered for copying.
@@ -431,8 +446,7 @@ struct Builder {
   // MD4C has turned the indentation before `s` into `col` spaces. Find the tabs it was made of.
   void indent_tabs(const char* s) {
     if (d.text.find_first_not_of(' ', line0) != std::string::npos) return;
-    const char* line = s;
-    while (line > src && line[-1] != '\n') line--;
+    const char* line = line_start(s);
     uint32_t total = 0, at = 0;
     auto step = [](uint32_t c, char ch) { return ch == '\t' ? 4 - c % 4 : utf8_cont(ch) ? 0u : 1u; };
     for (const char* p = line; p < s; p++) total += step(total, *p);
@@ -486,7 +500,7 @@ int enter_block(MD_BLOCKTYPE t, void* detail, void* u) {
     case MD_BLOCK_P: b.open(K_PARA); break;
     case MD_BLOCK_CODE: b.lang = attr_text(((MD_BLOCK_CODE_DETAIL*)detail)->lang); b.open(K_CODE); break;
     case MD_BLOCK_HTML: b.close_implied(); b.html.clear(); b.html_block = true; break;
-    case MD_BLOCK_TABLE: { int n = b.push(K_TABLE); b.d.nodes[n].num = (int)((MD_BLOCK_TABLE_DETAIL*)detail)->col_count; b.columns.clear(); break; }
+    case MD_BLOCK_TABLE: { int n = b.push(K_TABLE); b.d.nodes[n].num = (int)((MD_BLOCK_TABLE_DETAIL*)detail)->col_count; b.width = b.d.nodes[n].num; b.columns.clear(); break; }
     case MD_BLOCK_TR: b.push(K_ROW); b.column = b.column_was = 0; b.row_start = true; break;
     case MD_BLOCK_TH:
     case MD_BLOCK_TD: {
@@ -521,6 +535,7 @@ int leave_block(MD_BLOCKTYPE t, void*, void* u) {
       b.d.runs.resize(n.run0);
       highlight(lower(b.lang), b.d.text.data() + n.off, len, b.d.runs, n.off);
       if (!b.skip.empty()) n.kind = K_PARA;  // indented script, which would leave an empty box
+      b.settle_skip();
       b.close();
       break;
     }

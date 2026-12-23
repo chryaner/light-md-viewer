@@ -320,13 +320,14 @@ struct Engine {
       out.boxes.push_back({x, y, width, 0, total, 0, id});
     }
     box = b;
-    int row = 0;
+    int row = 0, blanks = 0;
     for (int r = t.child; r >= 0; r = d.nodes[r].next, row++) {
       int cx = x, bottom = y;
       size_t deco0 = out.decos.size();
       for (int c = 0, k = d.nodes[r].child; c < cols && d.nodes[r].child >= 0; c++) {
         static const Node empty{K_CELL};
         bool here = k >= 0 && d.nodes[k].num == c;
+        if (!here && ++blanks > 500000) { cx += cw[c] + 2 * padx; continue; }
         const Node& cell = here ? d.nodes[k] : empty;
         if (here) k = d.nodes[k].next;
         Style cs = s;
