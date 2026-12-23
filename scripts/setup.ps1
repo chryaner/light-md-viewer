@@ -2,6 +2,7 @@
 #   scripts/setup.ps1 -Version 0.2.0 -Exe C:\full\path\light-md-viewer.exe -Out C:\full\path\setup.exe
 param([Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
+$Exe, $Out = $Exe, $Out | ForEach-Object { $_ -replace '/', '\' }  # NSIS finds no files behind a '/'
 
 $nsis = '3.13'
 $sha256 = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8'
