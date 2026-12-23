@@ -54,4 +54,5 @@ What they do not prove:
   a document with a local image.
 - The Defender scan is one engine at one moment, on the machine that built the file.
 - Provenance proves where a file came from, not that the source is good.
-- Only the tests and the scan can stop a release. Fuzzing and CodeQL run beside it.
+- Only the tests, the vendored code check and the scan can stop a release. Fuzzing and CodeQL run
+  beside it.

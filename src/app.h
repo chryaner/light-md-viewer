@@ -122,7 +122,7 @@ struct App {
   void open_menu();
   void close_menu();
   void move_menu(int d);
-  void load_image(const std::string& file, Image& out);
+  bool load_image(const std::string& file, Image& slot);
   int outline_row(int y) const;
   void open_find();
   void close_find();

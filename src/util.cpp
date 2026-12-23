@@ -133,6 +133,18 @@ static bool is_mark(uint32_t c) {
          (c >= 0x20D0 && c < 0x2100) || (c >= 0xFE00 && c < 0xFE30);
 }
 
+// Thousands of accents on one letter take the system's text drawing seconds. Nobody writes 64.
+std::string limit_marks(const char* s, size_t n, int& marks) {
+  std::string out;
+  for (const char *p = s, *end = s + n; p < end;) {
+    const char* q = p;
+    marks = is_mark(utf8_next(q, end)) ? marks + 1 : 0;
+    if (marks <= 64) out.append(p, q);
+    p = q;
+  }
+  return out;
+}
+
 // Everything after this can assume valid UTF-8. Bytes that are not become the Latin-1 characters
 // they most likely were, and UTF-16, which PowerShell writes, is converted.
 std::string to_utf8(const std::string& s) {
@@ -154,20 +166,15 @@ std::string to_utf8(const std::string& s) {
   out.reserve(n);
   const char *p = s.data(), *end = p + n;
   if (n >= 3 && !s.compare(0, 3, "\xEF\xBB\xBF")) p += 3;
-  int marks = 0;
   while (p < end) {
     const char* q = p;
     while (q < end && !(*q & 0x80)) q++;
-    if (q > p) marks = 0;
     out.append(p, q);
     if (q == end) break;
     p = q;
     uint32_t c = utf8_next(q, end);
     std::string back;
     utf8_put(back, c);
-    // Thousands of accents on one letter take the system's text drawing seconds.
-    marks = is_mark(c) ? marks + 1 : 0;
-    if (marks > 64) { p = q; continue; }
     if (back.size() == (size_t)(q - p) && !back.compare(0, back.size(), p, q - p)) { out += back; p = q; }
     else utf8_put(out, (unsigned char)*p++);
   }

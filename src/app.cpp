@@ -123,6 +123,12 @@ void App::file_changed() {
     return;
   }
   host::set_title(base_name(path) + " \xE2\x80\x94 Light MD Viewer");
+  auto lost = std::find(gone.begin(), gone.end(), path);
+  if (lost != gone.end()) {
+    gone.erase(lost);
+    opened.push_back(path);
+    settings.add_recent(path);
+  }
   if (data != data_seen) rebuild(data, true);
 }
 
@@ -389,11 +395,18 @@ std::string App::closing(const std::string& on_disk) {
   return settings.save();
 }
 
-// One small file can hold a huge picture, and a document can name it many times.
-void App::load_image(const std::string& file, Image& out) {
-  int64_t held = 0;
-  for (const Image& i : images) held += i.pixels;
-  if (held < 200000000) image_load(file, out);
+// Returns whether the size changed. One small file can hold a huge picture, and a document can name it
+// many times, so past a limit no more are read.
+bool App::load_image(const std::string& file, Image& slot) {
+  int64_t others = -slot.pixels;
+  for (const Image& i : images) others += i.pixels;
+  if (others >= 200000000) return false;
+  Image now;
+  image_load(file, now);
+  bool moved = now.w != slot.w || now.h != slot.h;
+  image_free(slot);
+  slot = now;
+  return moved;
 }
 
 void App::timer(TimerId id) {
@@ -407,11 +420,7 @@ void App::timer(TimerId id) {
     for (int budget = 4; next_image < images.size() && budget; next_image++) {
       std::string file = resolve_local(dir, doc.images[next_image].src);
       if (file.empty()) continue;
-      Image &was = images[next_image], now;
-      load_image(file, now);
-      moved |= now.w != was.w || now.h != was.h;
-      image_free(was);
-      was = now;
+      moved |= load_image(file, images[next_image]);
       budget--;
     }
     if (moved) relayout(true);

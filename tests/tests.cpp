@@ -120,6 +120,10 @@ static void test_parse() {
 
   d = parse("|a|b|\n|-|:-:|\n|1|2|\n");
   CHECK(count(d, K_CELL) == 4 && leaf(d, K_CELL, 3) == "2");
+  auto cell = [&](const char* text) { for (auto& n : d.nodes) if (n.kind == K_CELL && d.text.substr(n.off, n.len) == text) return n.num * 10 + n.align; return -1; };
+  d = parse("|a|b|c|d|\n|-|-|:-:|-:|\n|1||3|4|\n||2||**y**|\n5||`7`|8\n|| |e\\|f|g|\n");
+  CHECK(cell("1") == 0 && cell("3") == 21 && cell("4") == 32 && cell("2") == 10 && cell("y") == 32);
+  CHECK(cell("5") == 0 && cell("7") == 21 && cell("8") == 32 && cell("e|f") == 21 && cell("g") == 32);
   d = parse("```js\nlet x = 1;\n\n```\n");
   CHECK(leaf(d, K_CODE) == "let x = 1;\n" && d.runs[0].tok == T_KEYWORD);
   d = parse("a &amp; b &copy; &#65; &bogus;");
@@ -199,6 +203,8 @@ static void test_regressions() {
   CHECK(leaf(d, K_PARA) == "after");
   d = parse("one <script> two\n\nafter\n");
   CHECK(leaf(d, K_PARA, 1) == "after");
+  d = parse("<div>\n<style>\n.a { }\n\n.b { color: blue }\n\n    .c { }\n</style>\n</div>\n\nafter\n");
+  CHECK(d.text.find("blue") == std::string::npos && d.text.find("after") != std::string::npos && count(d, K_CODE) == 0);
   d = parse("a <img\nsrc=\"l.png\"\nwidth=\"20\"> b <!-- x\ny > z --> c");
   CHECK(d.images.size() == 1 && d.images[0].w == 20 && leaf(d, K_PARA) == "a \xEF\xBF\xBC b  c");
   d = parse("<a href=\"http://x/?a=1&amp;b=2\">s</a> <img src=x alt=\"Q&amp;A\">");
@@ -239,12 +245,21 @@ static void test_regressions() {
   size_t held = 0;
   for (auto& s : parse(many).links) held += s.size();
   CHECK(held < (17 << 20));
+  many = "[x](data:image/png;base64," + std::string(17 << 20, 'A') + ") [y](z.md)\n";
+  d = parse(many);
+  CHECK(d.links.size() == 2 && d.links[1] == "z.md");
+  many = "x <a title=\"\n";
+  for (int i = 0; i < 200000; i++) many += "a>\n";
+  parse(many + "\">\n");
   many = "|";
   for (int i = 0; i < 128; i++) many += "a|";
   many += "\n|";
   for (int i = 0; i < 128; i++) many += "-|";
   for (int i = 0; i < 50000; i++) many += "\n|";
-  CHECK(parse(many).nodes.size() < 600000);
+  d = parse(many + "\n|p||q|\n");
+  CHECK(d.nodes.size() < 600000 && d.nodes.back().kind == K_CELL && d.nodes.back().num == 2);
+  l = layout(d, none, {0, 800, 0, 0, 1, false});
+  CHECK(!l.frags.empty());
 
   put_file("t_long.md", "# " + std::string(50000, 'a') + "\n\n" + std::string(200000, 'b') + "\n\na");
   App a;
@@ -264,6 +279,12 @@ static void test_regressions() {
   a.file_changed();
   a.mouse_down(800, 65, 1, 0);
   a.mouse_up(800, 65);
+  marks = "a";
+  for (int i = 0; i < 20000; i++) marks += "&#x301;";
+  CHECK(parse(marks).text.size() < 200);
+  marks = "\xFF\xFE" + std::string("a\0", 2);
+  for (int i = 0; i < 20000; i++) marks += "\x01\x03";
+  CHECK(parse(marks).text.size() < 200);
   CHECK(std::chrono::steady_clock::now() - t < std::chrono::seconds(15));
 
   // A file that shrinks under a resting pointer or a held scrollbar.
@@ -310,6 +331,19 @@ static void test_regressions() {
   Image im;
   CHECK(image_load("huge.bmp", im) && im.w == 4000 && im.h == 2000 && im.pixels == 3200 * 1600);
   image_free(im);
+
+  // F5 while an editor is replacing the file.
+  App r;
+  r.start("");
+  r.resize(900, 700, 1);
+  r.open("t_pics.md");
+  remove("t_pics.md");
+  CHECK(!r.open("t_pics.md"));
+  put_file("t_pics.md", doc);
+  r.file_changed();
+  r.wheel(450, 300, 0, -5, 0);
+  std::string kept = r.closing("");
+  CHECK(kept.find("recent t_pics.md") != std::string::npos && kept.find("place ") != std::string::npos);
 
   // Windows share one settings file. One that changed nothing must not undo what another did.
   App one, two;

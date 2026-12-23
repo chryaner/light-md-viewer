@@ -34,6 +34,7 @@ inline std::string lower(std::string s) { for (char& c : s) c = lower(c); return
 
 uint32_t fold_char(uint32_t cp);
 std::string fold(const std::string& s);
+std::string limit_marks(const char* s, size_t n, int& marks);
 std::string to_utf8(const std::string& bytes);
 std::string percent_decode(const std::string& s);
 std::string dir_name(const std::string& path);

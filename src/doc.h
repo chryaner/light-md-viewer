@@ -37,7 +37,7 @@ struct Node {
   Align align = A_LEFT;
   int8_t task = -1;    // -1 none, 0 open, 1 done
   bool ordered = false, tight = false, header = false;
-  int num = 0;         // first number of an ordered list, column count of a table
+  int num = 0;         // first number of an ordered list, column count of a table, column of a cell
   uint32_t off = 0, len = 0;
   uint32_t run0 = 0, run1 = 0;
   int child = -1, last = -1, next = -1;

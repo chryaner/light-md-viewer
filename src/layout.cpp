@@ -284,8 +284,9 @@ struct Engine {
     Style s{0.95f, 1.65f};
     std::vector<int> want(cols, 0), need(cols, 0);
     for (int r = t.child; r >= 0; r = d.nodes[r].next) {
-      int c = 0;
-      for (int k = d.nodes[r].child; k >= 0 && c < cols; k = d.nodes[k].next, c++) {
+      for (int k = d.nodes[r].child; k >= 0; k = d.nodes[k].next) {
+        int c = d.nodes[k].num;
+        if (d.nodes[k].kind != K_CELL || c >= cols) continue;
         Style cs = s;
         cs.bold = d.nodes[k].header;
         split(d.nodes[k], cs, width);
@@ -321,10 +322,13 @@ struct Engine {
     box = b;
     int row = 0;
     for (int r = t.child; r >= 0; r = d.nodes[r].next, row++) {
-      int cx = x, bottom = y, c = 0;
+      int cx = x, bottom = y;
       size_t deco0 = out.decos.size();
-      for (int k = d.nodes[r].child; k >= 0 && c < cols; k = d.nodes[k].next, c++) {
-        const Node& cell = d.nodes[k];
+      for (int c = 0, k = d.nodes[r].child; c < cols && d.nodes[r].child >= 0; c++) {
+        static const Node empty{K_CELL};
+        bool here = k >= 0 && d.nodes[k].num == c;
+        const Node& cell = here ? d.nodes[k] : empty;
+        if (here) k = d.nodes[k].next;
         Style cs = s;
         cs.bold = cell.header;
         cs.ink = ink;

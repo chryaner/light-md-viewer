@@ -88,7 +88,14 @@ struct Builder {
   std::string skip;        // "</script" or "</style" while inside one
   std::string html;
   std::string span;        // an inline tag or comment that continues on the next line
-  const char *src = nullptr, *src_end = nullptr;
+  char quote = 0;          // the one open in `span`
+  int marks = 0;
+  int column = 0, before = -1;  // the next cell's, and the cell to its left
+  bool placed = false, row_start = false;
+  int column_was = 0;      // of the last cell with text
+  std::vector<Align> columns;
+  const char *src = nullptr, *src_end = nullptr, *at = nullptr;  // `at` is how far parsing has come
+  const char* skip_to = nullptr;
   uint32_t line0 = 0, col = 0;  // where the current line of code starts, and its width so far
   bool pre = false;
 
@@ -164,6 +171,14 @@ struct Builder {
 
   void put(const char* s, size_t n) {
     if (!n || !skip.empty()) return;
+    std::string fewer;
+    if (std::any_of(s, s + n, [](char c) { return (unsigned char)c >= 0xCC; })) {
+      fewer = limit_marks(s, n, marks);
+      s = fewer.data();
+      if (!(n = fewer.size())) return;
+    } else {
+      marks = 0;
+    }
     if (img >= 0) { d.images[img].alt.append(s, n); return; }
     need_leaf();
     uint16_t f = (bold ? RF_BOLD : 0) | (italic ? RF_ITALIC : 0) | (code ? RF_CODE : 0) | (strike ? RF_STRIKE : 0);
@@ -260,6 +275,8 @@ struct Builder {
     else if (n == "br") { if (leaf >= 0) put("\n", 1); }
     else if (n == "img") {
       ImageRef r{attr(t, "src"), attr(t, "alt"), length(attr(t, "width")), length(attr(t, "height"))};
+      int m = 0;
+      r.alt = limit_marks(r.alt.data(), r.alt.size(), m);
       if (!r.src.empty()) put_image(r);
     } else if (n == "a") {
       if (closing) { if (!link.empty()) link.pop_back(); return; }
@@ -331,13 +348,13 @@ struct Builder {
     span.append(s, n);
     auto ends = [&](const char* with) { size_t k = strlen(with); return span.size() >= k && !span.compare(span.size() - k, k, with); };
     const char* stop = !span.compare(0, 4, "<!--") ? "-->" : !span.compare(0, 9, "<![CDATA[") ? "]]>" : !span.compare(0, 2, "<?") ? "?>" : ">";
+    for (const char* p = s; p < s + n; p++) quote = quote ? (*p == quote ? 0 : quote) : *p == '"' || *p == '\'' ? *p : 0;
     if (!ends(stop)) return;
-    char quote = 0;
-    if (!stop[1]) for (char c : span) quote = quote ? (c == quote ? 0 : quote) : c == '"' || c == '\'' ? c : 0;
-    if (!quote) flush_span();
+    if (stop[1] || !quote) flush_span();
   }
 
   void flush_span() {
+    quote = 0;
     if (span.empty()) return;
     std::string s;
     s.swap(span);
@@ -346,8 +363,46 @@ struct Builder {
 
   void end_text() {
     flush_span();
-    skip.clear();
+    // A script can run on past a blank line, which ends the block. One that never closes hides nothing more.
+    if (!skip.empty() && at >= skip_to) {
+      skip_to = std::search(at, src_end, skip.begin(), skip.end(), [](char a, char b) { return lower(a) == b; });
+      if (skip_to == src_end) skip.clear();
+      else skip_to++;
+    }
     bold = italic = code = strike = 0;
+  }
+
+  // MD4C passes over an empty cell written '||', and what follows would slip one column to the left.
+  // The bars in the source tell which column the text at `s` is really in.
+  void place_cell(const char* s) {
+    if (placed || leaf < 0 || d.nodes[leaf].kind != K_CELL) return;
+    const char* from = at;
+    if (row_start) for (from = s; from > src && from[-1] != '\n';) from--;
+    if (from > s) return;
+    int bars = (int)std::count(from, s, '|'), c = row_start ? std::max(0, bars - 1) : column_was + bars;
+    Node& n = d.nodes[leaf];
+    n.num = std::max(n.num, c);
+    column_was = n.num;
+    column = n.num + 1;
+    placed = true;
+    row_start = false;
+  }
+
+  void end_row() {
+    int row = parent();
+    pop();
+    if (d.nodes[row].kind != K_ROW) return;
+    for (int k = d.nodes[row].child; k >= 0; k = d.nodes[k].next)
+      if ((size_t)d.nodes[k].num < columns.size()) d.nodes[k].align = columns[d.nodes[k].num];
+  }
+
+  // One '|' makes a whole row of empty cells. Past this many, only cells with text are kept.
+  void drop_empty_cell() {
+    if (++cells <= 500000 || d.nodes.back().kind != K_CELL || d.nodes.back().run0 != d.nodes.back().run1) return;
+    Node& row = d.nodes[parent()];
+    row.last = before;
+    (before >= 0 ? d.nodes[before].next : row.child) = -1;
+    d.nodes.pop_back();
   }
 
   // Code keeps its columns: a tab becomes the spaces up to the next stop, and is remembered for copying.
@@ -405,6 +460,7 @@ std::string attr_text(const MD_ATTRIBUTE& a) {
 
 // A reference used a thousand times is one line in the file and a thousand copies here.
 std::string address(Builder& b, const MD_ATTRIBUTE& a) {
+  if (a.size > 5 && lower(std::string(a.text, 5)) == "data:") return "";  // never shown, and often megabytes
   b.addresses += a.size;
   return b.addresses > (16 << 20) ? "" : attr_text(a);
 }
@@ -430,16 +486,19 @@ int enter_block(MD_BLOCKTYPE t, void* detail, void* u) {
     case MD_BLOCK_P: b.open(K_PARA); break;
     case MD_BLOCK_CODE: b.lang = attr_text(((MD_BLOCK_CODE_DETAIL*)detail)->lang); b.open(K_CODE); break;
     case MD_BLOCK_HTML: b.close_implied(); b.html.clear(); b.html_block = true; break;
-    case MD_BLOCK_TABLE: { int n = b.push(K_TABLE); b.d.nodes[n].num = (int)((MD_BLOCK_TABLE_DETAIL*)detail)->col_count; break; }
-    case MD_BLOCK_TR: b.push(K_ROW); break;
+    case MD_BLOCK_TABLE: { int n = b.push(K_TABLE); b.d.nodes[n].num = (int)((MD_BLOCK_TABLE_DETAIL*)detail)->col_count; b.columns.clear(); break; }
+    case MD_BLOCK_TR: b.push(K_ROW); b.column = b.column_was = 0; b.row_start = true; break;
     case MD_BLOCK_TH:
     case MD_BLOCK_TD: {
-      // One '|' makes a whole row of empty cells. Past this many, only cells with text are kept.
-      if (++b.cells > 500000) break;
+      b.close_implied();
+      b.before = b.d.nodes[b.parent()].last;
       Node& n = b.open(K_CELL);
+      n.num = b.column++;
+      b.placed = false;
       MD_ALIGN a = ((MD_BLOCK_TD_DETAIL*)detail)->align;
       n.align = a == MD_ALIGN_CENTER ? A_CENTER : a == MD_ALIGN_RIGHT ? A_RIGHT : A_LEFT;
       n.header = t == MD_BLOCK_TH;
+      if (n.header) b.columns.push_back(n.align);  // one call for every column, in order
       break;
     }
     default: break;
@@ -451,15 +510,17 @@ int leave_block(MD_BLOCKTYPE t, void*, void* u) {
   Builder& b = *(Builder*)u;
   switch (t) {
     case MD_BLOCK_QUOTE: case MD_BLOCK_UL: case MD_BLOCK_OL: case MD_BLOCK_LI:
-    case MD_BLOCK_TABLE: case MD_BLOCK_TR:
+    case MD_BLOCK_TABLE:
       b.pop();
       break;
+    case MD_BLOCK_TR: b.end_row(); break;
     case MD_BLOCK_CODE: {
       Node& n = b.d.nodes[b.leaf];
       if (b.d.text.size() > n.off && b.d.text.back() == '\n') b.d.text.pop_back();
       uint32_t len = (uint32_t)b.d.text.size() - n.off;
       b.d.runs.resize(n.run0);
       highlight(lower(b.lang), b.d.text.data() + n.off, len, b.d.runs, n.off);
+      if (!b.skip.empty()) n.kind = K_PARA;  // indented script, which would leave an empty box
       b.close();
       break;
     }
@@ -474,6 +535,7 @@ int leave_block(MD_BLOCKTYPE t, void*, void* u) {
       b.end_text();
       b.close();
       b.link.clear();
+      if (t == MD_BLOCK_TH || t == MD_BLOCK_TD) b.drop_empty_cell();
       break;
     default: break;
   }
@@ -518,6 +580,10 @@ int leave_span(MD_SPANTYPE t, void*, void* u) {
 
 int on_text(MD_TEXTTYPE t, const MD_CHAR* s, MD_SIZE n, void* u) {
   Builder& b = *(Builder*)u;
+  if (s >= b.src && s + n <= b.src_end) {
+    b.place_cell(s);
+    b.at = s + n;
+  }
   if (t != MD_TEXT_HTML) b.flush_span();
   switch (t) {
     case MD_TEXT_NULLCHAR: b.put("\xEF\xBF\xBD", 3); break;
@@ -568,7 +634,7 @@ Doc parse(const std::string& src) {
 
   Builder b;
   b.d.text.reserve(md.size() + 16);
-  b.src = md.data();
+  b.src = b.at = md.data();
   b.src_end = md.data() + md.size();
   b.add(K_DOC);
   b.stack.push_back(0);
