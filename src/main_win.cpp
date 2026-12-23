@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include <thread>
+
 #include "app.h"
 
 static App app;
@@ -19,6 +21,7 @@ static HWND win;
 static HANDLE changes = INVALID_HANDLE_VALUE;
 static bool dirty = true, smoke = false, shown = false;
 constexpr UINT_PTR TIMER_ANIMATE = 100;
+constexpr UINT WM_STAMP = WM_APP + 1;
 
 static float dpi_scale() { return GetDpiForWindow(win) / 96.0f; }
 
@@ -108,18 +111,31 @@ bool watch(const std::string& path) {
   if (changes != INVALID_HANDLE_VALUE) FindCloseChangeNotification(changes);
   changes = FindFirstChangeNotificationW(wide(dir_name(path)).c_str(), FALSE,
                                          FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE);
-  // WSL and some servers never report a change.
-  std::wstring root = wide(path.substr(0, 3));
-  return changes != INVALID_HANDLE_VALUE && root.compare(0, 2, L"\\\\") && GetDriveTypeW(root.c_str()) != DRIVE_REMOTE;
+  // WSL and some servers never report a change, and a link can point into another folder.
+  std::wstring full = wide(path), root = full.substr(0, 3);
+  DWORD a = GetFileAttributesW(full.c_str());
+  return changes != INVALID_HANDLE_VALUE && root.compare(0, 2, L"\\\\") && GetDriveTypeW(root.c_str()) != DRIVE_REMOTE &&
+         !(a & FILE_ATTRIBUTE_REPARSE_POINT);
 }
 
 uint64_t file_stamp(const std::string& path) {
-  WIN32_FILE_ATTRIBUTE_DATA a;
-  if (!GetFileAttributesExW(wide(path).c_str(), GetFileExInfoStandard, &a)) return 0;
+  HANDLE f = CreateFileW(wide(path).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                         OPEN_EXISTING, 0, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return 0;
+  BY_HANDLE_FILE_INFORMATION a = {};
+  GetFileInformationByHandle(f, &a);
+  CloseHandle(f);
   uint64_t h = 1;
   for (DWORD v : {a.ftLastWriteTime.dwLowDateTime, a.ftLastWriteTime.dwHighDateTime, a.ftCreationTime.dwLowDateTime,
-                  a.ftCreationTime.dwHighDateTime, a.nFileSizeLow, a.nFileSizeHigh}) h = (h ^ v) * 0x100000001B3;
+                  a.ftCreationTime.dwHighDateTime, a.nFileSizeLow, a.nFileSizeHigh, a.nFileIndexLow}) h = (h ^ v) * 0x100000001B3;
   return h | 1;
+}
+
+void ask_stamp(const std::string& path) {
+  std::thread([path] {
+    auto* answer = new std::pair<std::string, uint64_t>(path, file_stamp(path));
+    if (!PostMessageW(win, WM_STAMP, 0, (LPARAM)answer)) delete answer;
+  }).detach();
 }
 
 bool system_dark() {
@@ -156,7 +172,7 @@ void open_dialog(DialogKind kind, const std::string& suggested) {
   if (ok) app.dialog_result(kind, narrow(file));
 }
 
-static bool print_to(HDC dc, const wchar_t* output) {
+static bool print_pages(HDC dc, const wchar_t* output) {
   int dx = GetDeviceCaps(dc, LOGPIXELSX), pw = GetDeviceCaps(dc, PHYSICALWIDTH), ph = GetDeviceCaps(dc, PHYSICALHEIGHT);
   int ox = GetDeviceCaps(dc, PHYSICALOFFSETX), oy = GetDeviceCaps(dc, PHYSICALOFFSETY), margin = dx * 7 / 10;
   int w = pw - 2 * margin, h = ph - 2 * margin;
@@ -178,7 +194,15 @@ static bool print_to(HDC dc, const wchar_t* output) {
   return ok ? EndDoc(dc) > 0 : (AbortDoc(dc), false);
 }
 
+static bool print_to(HDC dc, const wchar_t* output) {
+  app.printing = true;
+  bool ok = print_pages(dc, output);
+  app.printing = false;
+  return ok;
+}
+
 void print() {
+  if (app.printing) return;
   PRINTDLGW pd = {sizeof pd};
   pd.hwndOwner = win;
   pd.Flags = PD_RETURNDC | PD_NOPAGENUMS | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE;
@@ -190,6 +214,7 @@ void print() {
 }
 
 bool export_pdf(const std::string& path) {
+  if (app.printing) return false;
   HDC dc = CreateDCW(L"WINSPOOL", L"Microsoft Print to PDF", nullptr, nullptr);
   if (!dc) return false;
   bool ok = print_to(dc, wide(path).c_str());
@@ -362,6 +387,12 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (IS_HIGH_SURROGATE(s[0])) { high = s[0]; return 0; }
       if (IS_LOW_SURROGATE(s[0])) { s[1] = s[0]; s[0] = high; }
       if (s[0] >= 32 && s[0] != 127) app.text(narrow(s));
+      return 0;
+    }
+    case WM_STAMP: {
+      auto* answer = (std::pair<std::string, uint64_t>*)lp;
+      app.stamped(answer->first, answer->second);
+      delete answer;
       return 0;
     }
     case WM_ACTIVATE:

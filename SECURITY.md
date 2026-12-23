@@ -42,8 +42,8 @@ the commit it prints. Keep both long flags: without them any workflow on any mac
 
 | Check         | What it does                                                                        |
 | ------------- | ----------------------------------------------------------------------------------- |
-| Fuzzing       | Damaged documents through the whole app under ASan and UBSan, on every push.        |
-| CodeQL        | Scans the C++ on every push, every tag and weekly.                                  |
+| Fuzzing       | Damaged documents through the whole app under ASan and UBSan, on pull requests and `main`. |
+| CodeQL        | Scans the C++ on pull requests, `main`, every tag and weekly.                       |
 | Vendored code | Compares `third_party/md4c` with the MD4C release it was copied from.               |
 | Defender scan | Scans every release file. A detection stops the release. So does a missing scanner. |
 

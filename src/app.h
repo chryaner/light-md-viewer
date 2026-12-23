@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,7 @@ void set_clipboard(const std::string& utf8);
 std::string get_clipboard();
 bool watch(const std::string& path);           // sets TIMER_FILE on a change. False if changes may go unreported
 uint64_t file_stamp(const std::string& path);  // differs once the file has changed, 0 if it is not there
+void ask_stamp(const std::string& path);       // the same from another thread, answers through App::stamped
 bool system_dark();
 void theme_changed(bool dark);
 void message(const std::string& text, bool error);
@@ -71,6 +73,7 @@ struct App {
   Layout lay;
   std::string path;
   bool dark = false;
+  bool printing = false;  // the save dialog of a PDF printer runs the message loop: the document must not change under it
 
   void start(const std::string& settings_text);
   bool open(const std::string& file, bool remember = true);
@@ -85,6 +88,7 @@ struct App {
   void wheel(int x, int y, float dx, float dy, int mods);
   void timer(TimerId id);
   void check_file();
+  void stamped(const std::string& file, uint64_t now);
   void dialog_result(DialogKind kind, const std::string& path);
   void system_theme_changed();
   void navigate(int dir);
@@ -97,6 +101,7 @@ struct App {
 
   int scroll_y() const { return scroll; }
   const std::string& toast_text() const { return toast; }
+  std::string top_line() const { uint32_t o = top_offset(); return doc.text.substr(o, doc.text.find('\n', o) - o); }
   std::string find_status() const;
   std::string selected_text(bool tabs = true) const;
 
@@ -169,7 +174,8 @@ struct App {
   size_t next_image = 0;
   std::string data_seen;
   uint64_t stamp = 0;
-  bool polling = false, retry = false, emptied = false;
+  bool polling = false, retry = false, emptied = false, asking = false, again = false;
+  std::chrono::steady_clock::time_point changed;
   Settings loaded;
   std::vector<std::string> opened, gone;
   bool cleared = false;

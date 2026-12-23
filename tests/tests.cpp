@@ -21,7 +21,8 @@
 #endif
 
 static int due[TIMER_COUNT];
-static bool locked = false;
+static int asked = 0;
+static bool locked = false, remote = false;
 static std::string clip, opened_url, last_message, last_title;
 static bool slurp(const std::string& p, std::string& out) {
   FILE* f = fopen(p.c_str(), "rb");
@@ -42,11 +43,12 @@ void open_dialog(DialogKind, const std::string&) {}
 void open_url(const std::string& u) { opened_url = u; }
 void set_clipboard(const std::string& s) { clip = s; }
 std::string get_clipboard() { return clip; }
-bool watch(const std::string&) { return true; }
+bool watch(const std::string&) { return !remote; }
 uint64_t file_stamp(const std::string& p) {
   static uint64_t n = 1;
   return std::filesystem::exists(p) ? ++n : 0;
 }
+void ask_stamp(const std::string&) { asked++; }
 bool system_dark() { return false; }
 void theme_changed(bool) {}
 void message(const std::string& s, bool) { last_message = s; }
@@ -59,6 +61,11 @@ bool write_file(const std::string&, const std::string&) { return true; }
 std::string settings_path() { return ""; }
 std::string full_path(const std::string& p) { return p; }
 }  // namespace host
+
+static void look(App& a) {
+  a.timer(TIMER_FILE);
+  a.stamped(a.path, host::file_stamp(a.path));
+}
 
 static int failed = 0, ran = 0;
 #define CHECK(x) do { ran++; if (!(x)) { failed++; printf("%s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
@@ -102,6 +109,8 @@ static void test_util() {
 #else
   CHECK(resolve_local("/docs", "img/a%20b.png?x#y") == "/docs/img/a b.png");
   CHECK(resolve_local("/docs", "/root.png") == "/root.png");
+  CHECK(resolve_local("/docs", "/net/host/x.png") == "" && resolve_local("/docs", "a/../../net/host/x.png") == "");
+  CHECK(resolve_local("/net/host/docs", "x.png") == "/net/host/docs/x.png");
 #endif
 }
 
@@ -263,6 +272,10 @@ static void test_regressions() {
   size_t held = 0;
   for (auto& s : parse(many).links) held += s.size();
   CHECK(held < (17 << 20));
+  many = "[a]: /" + std::string(1 << 20, 'y') + "\n\nfirst\n\n> - ";
+  for (int i = 0; i < 3000; i++) many += "**[a]** ";
+  d = parse(many);
+  CHECK(d.text.find("first") == 0 && d.text.find("The rest of this file is not shown") != std::string::npos);
   many = "[x](data:image/png;base64," + std::string(17 << 20, 'A') + ") [y](z.md)\n";
   d = parse(many);
   CHECK(d.links.size() == 2 && d.links[1] == "z.md");
@@ -296,7 +309,7 @@ static void test_regressions() {
   std::string marks = "a";
   for (int i = 0; i < 20000; i++) marks += "\xCC\x81";
   put_file("t_long.md", marks);
-  a.check_file();
+  look(a);
   a.mouse_down(800, 65, 1, 0);
   a.mouse_up(800, 65);
   marks = "a";
@@ -314,21 +327,21 @@ static void test_regressions() {
   a.open("t_live.md");
   a.mouse_move(50, 44 + 27 * 20);
   put_file("t_live.md", "# only\n");
-  a.check_file();
+  look(a);
   a.mouse_down(50, 44 + 27 * 20, 1, 0);
   a.mouse_up(50, 44 + 27 * 20);
   std::string wide = "```\n" + std::string(3000, 'x') + "\n```\n";
   put_file("t_live.md", wide);
-  a.check_file();
+  look(a);
   for (int y = 60; y < 200; y++) {
     a.mouse_down(500, y, 1, 0);
     a.mouse_move(520, y);
     put_file("t_live.md", "gone\n");
-    a.check_file();
+    look(a);
     a.mouse_move(560, y);
     a.mouse_up(560, y);
     put_file("t_live.md", wide);
-    a.check_file();
+    look(a);
   }
 
   // Pictures above the reader do not move the page when the file is saved.
@@ -336,14 +349,14 @@ static void test_regressions() {
   std::string doc = "![](p.bmp)\n\n![](p.bmp)\n\n";
   for (int i = 0; i < 100; i++) doc += "Paragraph\n\n";
   put_file("t_live.md", "x\n");
-  a.check_file();
+  look(a);
   put_file("t_pics.md", doc);
   a.open("t_pics.md");
   a.timer(TIMER_IMAGES);
   a.wheel(450, 300, 0, -15, 0);
   int at = a.scroll_y();
   put_file("t_pics.md", doc + "more\n");
-  a.check_file();
+  look(a);
   CHECK(a.scroll_y() == at);
   a.timer(TIMER_IMAGES);
   CHECK(a.scroll_y() == at && a.images[0].h == 600);
@@ -362,32 +375,75 @@ static void test_regressions() {
   at = a.scroll_y();
   int tall = a.lay.height;
   put_file("t_live.md", extra + lines);
-  a.check_file();
+  look(a);
   CHECK(a.lay.height > tall && a.scroll_y() - at == a.lay.height - tall && a.toast_text() == "Updated above");
   at = a.scroll_y();
   put_file("t_live.md", extra + lines + extra);
-  a.check_file();
+  look(a);
   CHECK(a.scroll_y() == at && a.toast_text() == "Updated below");
 
   // An editor that empties the file before writing it, or keeps it locked for a while.
   put_file("t_live.md", "");
-  a.check_file();
+  look(a);
   CHECK(a.scroll_y() == at && due[TIMER_FILE] == 300);
   put_file("t_live.md", extra + lines);
-  a.check_file();
+  look(a);
   CHECK(a.scroll_y() == at);
   put_file("t_live.md", "");
-  a.check_file();
-  a.check_file();
+  look(a);
+  look(a);
   CHECK(a.doc.text.empty());
   put_file("t_live.md", "written\n");
   locked = true;
   due[TIMER_FILE] = 0;
-  a.check_file();
+  look(a);
   CHECK(due[TIMER_FILE] == 1000 && last_title.find("missing") == std::string::npos);
   locked = false;
-  a.check_file();
+  look(a);
   CHECK(a.doc.text.find("written") != std::string::npos);
+
+  // A line that begins like the one above it is still the line being read.
+  a.wheel(450, 300, 0, 500, 0);
+  put_file("t_live.md", lines);
+  look(a);
+  a.wheel(450, 300, 0, -10, 0);
+  std::string reading = a.top_line();
+  at = a.scroll_y();
+  std::string more = lines;
+  more.insert(more.find(reading + "\n"), "Line\n\n");
+  put_file("t_live.md", more);
+  look(a);
+  CHECK(a.scroll_y() > at && a.top_line() == reading);
+
+  // A server that does not answer: nothing piles up, and a late answer about another file is ignored.
+  int before = asked;
+  a.timer(TIMER_FILE);
+  a.timer(TIMER_FILE);
+  CHECK(asked == before + 1);
+  a.stamped("t_other.md", 0);
+  CHECK(last_title.find("missing") == std::string::npos);
+  a.stamped(a.path, 0);
+  CHECK(last_title.find("missing") != std::string::npos && due[TIMER_FILE] == 60);
+  look(a);
+  CHECK(last_title.find("missing") == std::string::npos);
+
+  // Nothing may replace the document while its pages are being printed.
+  a.printing = true;
+  put_file("t_live.md", "short\n");
+  look(a);
+  CHECK(!a.open("t_one.md") && a.top_line() == reading);
+  a.printing = false;
+  look(a);
+  CHECK(a.doc.text.find("short") == 0);
+
+  // A folder that reports nothing is looked at every second.
+  remote = true;
+  a.open("t_live.md");
+  put_file("t_live.md", "polled\n");
+  due[TIMER_FILE] = 0;
+  look(a);
+  CHECK(a.doc.text.find("polled") != std::string::npos && due[TIMER_FILE] == 1000);
+  remote = false;
 
   // F5 while an editor is replacing the file.
   App r;
@@ -397,7 +453,7 @@ static void test_regressions() {
   remove("t_pics.md");
   CHECK(!r.open("t_pics.md"));
   put_file("t_pics.md", doc);
-  r.check_file();
+  look(r);
   r.wheel(450, 300, 0, -5, 0);
   std::string kept = r.closing("");
   CHECK(kept.find("recent t_pics.md") != std::string::npos && kept.find("place ") != std::string::npos);
@@ -437,7 +493,7 @@ static void test_app() {
   a.key(KEY_END, 0, 0);
   int end = a.scroll_y();
   put_file("t_one.md", long_text + "## End\n\nmore\n");
-  a.check_file();
+  look(a);
   CHECK(a.scroll_y() == end);
   CHECK(a.open("t_two.md") && a.scroll_y() == 0);
   a.navigate(-1);

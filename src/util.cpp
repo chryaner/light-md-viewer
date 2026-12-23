@@ -6,6 +6,7 @@
 #include <windows.h>
 #else
 #include <cwctype>
+#include <filesystem>
 #endif
 
 uint32_t fold_char(uint32_t c) {
@@ -124,7 +125,10 @@ std::string resolve_local(const std::string& dir, const std::string& ref) {
 #else
   size_t colon = r.find(':');
   if (colon != std::string::npos && r.find('/') > colon) return "";
-  return r[0] == '/' ? r : dir + "/" + r;
+  std::filesystem::path full = std::filesystem::path(r[0] == '/' ? r : dir + "/" + r).lexically_normal();
+  // The automounter connects to whatever host is named under /net.
+  if (full.string().compare(0, 5, "/net/") == 0 && dir.compare(0, 5, "/net/")) return "";
+  return full.string();
 #endif
 }
 

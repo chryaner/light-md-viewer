@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 #include "app.h"
 #include "linux.h"
@@ -41,6 +42,7 @@ static cairo_surface_t* target;
 static int W = 900, H = 800;
 static bool dirty = true, running = true, smoke = false;
 static double due[TIMER_COUNT];
+static int stamps[2] = {-1, -1};  // a pipe from the threads of ask_stamp
 static int notify_fd = -1, notify_wd = -1;
 static std::string watched, clip;
 static Atom A_DELETE, A_CLIPBOARD, A_UTF8, A_TARGETS, A_URI, A_SELECTION;
@@ -246,6 +248,13 @@ uint64_t file_stamp(const std::string& path) {
   for (uint64_t v : {(uint64_t)st.st_mtim.tv_sec, (uint64_t)st.st_mtim.tv_nsec, (uint64_t)st.st_ctim.tv_sec, (uint64_t)st.st_ctim.tv_nsec,
                      (uint64_t)st.st_ino, (uint64_t)st.st_size}) h = (h ^ v) * 0x100000001B3;
   return h | 1;
+}
+
+void ask_stamp(const std::string& path) {
+  std::thread([path] {
+    auto* answer = new std::pair<std::string, uint64_t>(path, file_stamp(path));
+    if (write(stamps[1], &answer, sizeof answer) != sizeof answer) delete answer;
+  }).detach();
 }
 
 bool read_file(const std::string& path, std::string& out) {
@@ -565,6 +574,7 @@ int main(int argc, char** argv) {
 
   XIM im = nullptr;
   XIC ic = nullptr;
+  if (pipe2(stamps, O_CLOEXEC)) return 1;
   bool exposed = false, settled = false, left = false;
   while (running) {
     while (XPending(dpy)) {
@@ -620,14 +630,24 @@ int main(int argc, char** argv) {
     }
     if ((exposed && dirty) || XPending(dpy)) continue;
 
-    pollfd fds[] = {{ConnectionNumber(dpy), POLLIN, 0}, {notify_fd, POLLIN, 0}, {dialog.fd, POLLIN, 0}, {scheme.fd, POLLIN, 0}};
-    poll(fds, 4, next > 1e17 ? -1 : std::max(0, (int)(next - now) + 1));
+    pollfd fds[] = {{ConnectionNumber(dpy), POLLIN, 0}, {notify_fd, POLLIN, 0}, {dialog.fd, POLLIN, 0}, {scheme.fd, POLLIN, 0}, {stamps[0], POLLIN, 0}};
+    poll(fds, 5, next > 1e17 ? -1 : std::max(0, (int)(next - now) + 1));
     if (fds[0].revents & (POLLERR | POLLHUP)) break;
     if (fds[1].revents) {
       alignas(inotify_event) char buf[8192];
       for (ssize_t n; (n = read(notify_fd, buf, sizeof buf)) > 0;)
-        for (char* p = buf; p < buf + n; p += sizeof(inotify_event) + ((inotify_event*)p)->len)
-          if (!((inotify_event*)p)->len || watched == ((inotify_event*)p)->name) host::check_soon();
+        for (char* p = buf; p < buf + n; p += sizeof(inotify_event) + ((inotify_event*)p)->len) {
+          auto* ev = (inotify_event*)p;
+          if (!(ev->mask & IN_Q_OVERFLOW) && (ev->wd != notify_wd || ev->mask & IN_IGNORED)) continue;
+          if (!ev->len || watched == ev->name) host::check_soon();
+        }
+    }
+    if (fds[4].revents & POLLIN) {
+      std::pair<std::string, uint64_t>* answer;
+      if (read(stamps[0], &answer, sizeof answer) == sizeof answer) {
+        app.stamped(answer->first, answer->second);
+        delete answer;
+      }
     }
     if (fds[2].revents && dialog.pump()) app.dialog_result(dialog_kind, dialog.text);
     if (fds[3].revents && scheme.pump() && !scheme.text.empty()) {

@@ -1,7 +1,6 @@
 #include "app.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -60,6 +59,7 @@ void App::start(const std::string& s) {
 }
 
 bool App::open(const std::string& file, bool remember) {
+  if (printing) return false;
   std::string full = host::full_path(file), data;
   if (!is_viewable(full)) { host::message("Only .md, .markdown and .txt files can be opened.", true); return false; }
   uint64_t now = host::file_stamp(full);
@@ -83,7 +83,7 @@ bool App::open(const std::string& file, bool remember) {
   host::set_title(base_name(full) + " \xE2\x80\x94 Light MD Viewer");
   polling = !host::watch(full);
   stamp = now;
-  retry = emptied = false;
+  retry = emptied = asking = again = false;
   host::set_timer(TIMER_FILE, polling ? 1000 : 60);  // it may have changed before the watch began
   return true;
 }
@@ -114,12 +114,13 @@ void App::rebuild(const std::string& data, bool same) {
   if (!same) { scroll = outline_scroll = 0; front_open = false; }
   relayout(false);
   if (same) {
+    changed = std::chrono::steady_clock::now();
     // Stay on the text being read when lines are added or removed above it.
     const std::string& is = doc.text;
-    size_t most = std::min(was.size(), is.size()), head = 0, tail = 0;
+    size_t most = std::min(was.size(), is.size()), head = 0, tail = 0, line = std::min(was.find('\n', top), was.size());
     while (head < most && was[head] == is[head]) head++;
-    while (tail < most - head && was[was.size() - 1 - tail] == is[is.size() - 1 - tail]) tail++;
-    bool below = top >= was.size() - tail && was != is;
+    while (tail < most && was[was.size() - 1 - tail] == is[is.size() - 1 - tail]) tail++;
+    bool below = line >= head && top >= was.size() - tail && was != is;
     set_scroll(kept_scroll && below ? y_of((uint32_t)(top + is.size() - was.size())) + into : kept_scroll);
     const char* where = "Updated";
     if (was != is && y_of((uint32_t)head) >= scroll + H) where = "Updated below";
@@ -133,28 +134,37 @@ void App::rebuild(const std::string& data, bool same) {
   host::invalidate();
 }
 
+// Asks from another thread: a server that has gone away can take a minute to say so.
 void App::check_file() {
   if (path.empty()) return;
-  auto began = std::chrono::steady_clock::now();
-  if (retry) polling = !host::watch(path);  // the folder may have been replaced too
-  uint64_t now = host::file_stamp(path);
-  if (retry || now != stamp) {
+  if (asking) { again = true; return; }
+  asking = true;
+  host::ask_stamp(path);
+}
+
+void App::stamped(const std::string& file, uint64_t now) {
+  if (!asking || file != path) return;
+  asking = false;
+  if (printing) return host::set_timer(TIMER_FILE, 1000);
+  // Some disks keep time to two seconds, too coarse to tell a second save from the first.
+  bool recent = std::chrono::steady_clock::now() - changed < std::chrono::seconds(3);
+  if (!now) {
+    host::set_title(base_name(path) + " (missing) \xE2\x80\x94 Light MD Viewer");
+    retry = true;
+  } else if (retry || recent || now != stamp) {
+    polling = !host::watch(path);  // the folder may have been replaced too
     stamp = now;
     read_again();
   }
-  // A server that has gone away can take seconds to say so. Wait longer before asking it again.
-  int took = (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
-  if (retry || polling) host::set_timer(TIMER_FILE, std::max(emptied ? 300 : 1000, std::min(took, 3000) * 20));
+  if (again) host::set_timer(TIMER_FILE, 60);
+  else if (retry || polling) host::set_timer(TIMER_FILE, emptied ? 300 : 1000);
+  again = false;
 }
 
 void App::read_again() {
   std::string data;
   retry = !host::read_file(path, data);
-  if (retry) {
-    bool there = host::file_stamp(path) != 0;  // if so, an editor has it locked
-    if (!there) host::set_title(base_name(path) + " (missing) \xE2\x80\x94 Light MD Viewer");
-    return;
-  }
+  if (retry) return;  // an editor has it locked
   // Many editors empty the file and then write it. Look twice before showing nothing.
   emptied = data.empty() && !data_seen.empty() && !emptied;
   if (emptied) { retry = true; return; }
@@ -338,7 +348,7 @@ void App::run(Cmd c) {
       host::message(msg, !ok);
       break;
     }
-    case C_CLEAR_RECENT: settings.recent.clear(); opened.clear(); gone.clear(); cleared = true; break;
+    case C_CLEAR_RECENT: settings.recent.clear(); settings.places.clear(); opened.clear(); gone.clear(); cleared = true; break;
     case C_ABOUT: host::message("Light MD Viewer " VERSION "\nA read-only Markdown viewer.\n\nParser: MD4C, \xC2\xA9 Martin Mit\xC3\xA1\xC5\xA1, MIT licence.", false); break;
     case C_EXIT: host::quit(); break;
     case C_MENU: menu_open ? close_menu() : open_menu(); break;
@@ -415,7 +425,7 @@ std::string App::closing(const std::string& on_disk) {
   if (!path.empty()) settings.add_place(path, scroll ? (int)top_offset() : 0);
   Settings now;
   now.load(on_disk);
-  if (cleared) now.recent.clear();
+  if (cleared) { now.recent.clear(); now.places.clear(); }
   for (auto& f : gone) now.drop_recent(f);
   if (!on_disk.empty()) {
     if (settings.theme == loaded.theme) settings.theme = now.theme;

@@ -6,12 +6,13 @@ A read-only Markdown viewer for Windows and Linux.
 
 ## Features
 
-- **Opens instantly.** On Windows the document is on screen about 0.03 s after you double-click it, on Linux in about 0.1 s.
-- **Tiny.** One 0.5 MB program and about 9 MB of memory. No runtime, no browser inside.
+- **Opens instantly.** On Windows the document is on screen about 0.03 s after you double-click it,
+  on Linux in about 0.1 s.
+- **Tiny.** One 0.6 MB program and about 9 MB of memory. No runtime, no browser inside.
 - **Search** with `Ctrl+F`: live match count, `Enter` and `Shift+Enter` to step through.
 - **Reading width** from the toolbar: Narrow, Default, Wide or Full.
-- **Reloads as you write.** Leave it open beside your editor and every save appears by itself. The page stays
-  where you are reading, and a short note says whether the change is above or below.
+- **Reloads as you write.** Leave it open beside your editor and every save appears by itself. The
+  page stays where you are reading, and a short note says whether the change is above or below.
 - **Outline sidebar** that follows the section you are reading.
 - Code highlighting with a copy button, light and dark, tables, task lists, print and PDF export.
   Each file reopens where you stopped reading.

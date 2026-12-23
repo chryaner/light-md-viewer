@@ -80,7 +80,7 @@ struct Builder {
   uint16_t flags = 0;
   int bold = 0, italic = 0, code = 0, strike = 0;
   std::vector<int> link;
-  size_t addresses = 0, cells = 0;
+  size_t addresses = 0, copied = 0, cells = 0;
   std::unordered_map<std::string, int> slugs;  // how often each was used
   int img = -1, img_depth = 0;
   std::string lang;
@@ -573,10 +573,12 @@ int enter_span(MD_SPANTYPE t, void* detail, void* u) {
     case MD_SPAN_CODE: b.code++; break;
     case MD_SPAN_DEL: b.strike++; break;
     case MD_SPAN_A:
+      b.copied += ((MD_SPAN_A_DETAIL*)detail)->href.size + ((MD_SPAN_A_DETAIL*)detail)->title.size;
       b.d.links.push_back(address(b, ((MD_SPAN_A_DETAIL*)detail)->href));
       b.link.push_back((int)b.d.links.size() - 1);
       break;
     case MD_SPAN_IMG:
+      b.copied += ((MD_SPAN_IMG_DETAIL*)detail)->src.size + ((MD_SPAN_IMG_DETAIL*)detail)->title.size;
       if (b.img_depth++ == 0) {
         b.put_image({address(b, ((MD_SPAN_IMG_DETAIL*)detail)->src), ""});
         b.img = (int)b.d.images.size() - 1;
@@ -584,7 +586,8 @@ int enter_span(MD_SPANTYPE t, void* detail, void* u) {
       break;
     default: break;
   }
-  return 0;
+  // MD4C copies a link's address each time the link is used. Stop before a huge one takes minutes.
+  return b.copied > (1u << 30);
 }
 
 int leave_span(MD_SPANTYPE t, void*, void* u) {
@@ -678,6 +681,20 @@ Doc parse(const std::string& src) {
   p.leave_span = leave_span;
   p.text = on_text;
   md_parse(md.data() + skip, (MD_SIZE)(md.size() - skip), &p, &b);
+  bool stopped = b.copied > (1u << 30);
+  if (stopped) {
+    b.end_text();
+    b.close();
+    while (b.stack.size() > 1) b.pop();
+    b.skip.clear();
+    b.link.clear();
+    b.align.clear();
+    b.img = -1;
+    b.open(K_PARA);
+    const char note[] = "The rest of this file is not shown. It repeats a very long link too many times.";
+    b.put(note, sizeof note - 1);
+    b.close();
+  }
   b.close();
   return std::move(b.d);
 }
