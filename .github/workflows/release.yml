@@ -12,7 +12,10 @@ jobs:
     # The oldest supported Ubuntu, so the binary runs on anything newer.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: sh scripts/check-md4c.sh
       - run: sudo apt-get update && sudo apt-get install -y libx11-dev libcairo2-dev libpango1.0-dev
       - run: cmake -S . -B out && cmake --build out --target light-md-viewer tests -j && out/tests
       - run: |
@@ -20,21 +23,19 @@ jobs:
           cp out/light-md-viewer LICENSE res/light-md-viewer.desktop light-md-viewer/
           cp docs/icon.png light-md-viewer/light-md-viewer.png
           tar czf "light-md-viewer-${GITHUB_REF_NAME#v}-linux-x64.tar.gz" light-md-viewer
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux
           path: '*.tar.gz'
 
-  release:
+  windows:
     needs: linux
     runs-on: windows-latest
-    permissions:
-      contents: write
-      id-token: write # signs the provenance
-      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: linux
           path: dist
@@ -50,8 +51,25 @@ jobs:
       # A detection stops the release, and so does a scan that did not run.
       - run: scripts/scan.ps1 -Dir dist -RequireScan
 
-      # After the build and before the upload: anything that rewrote a file in between would no
-      # longer match. This step holds the signing credentials, hence the full commit SHA.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: dist
+
+  # The only job that can sign or publish. It runs no code from this repository.
+  publish:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write # signs the provenance
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      - run: cd dist && tr -d '\r' < SHA256SUMS.txt | sha256sum -c
       - id: attest
         uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
@@ -59,7 +77,7 @@ jobs:
             dist/*.exe
             dist/*.tar.gz
       # Lets a download be checked without a GitHub account.
-      - run: Copy-Item '${{ steps.attest.outputs.bundle-path }}' dist/attestation.jsonl
+      - run: cp '${{ steps.attest.outputs.bundle-path }}' dist/attestation.jsonl
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:

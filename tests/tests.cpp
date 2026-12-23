@@ -6,9 +6,11 @@
 // ops are words: down:N end outline find:TEXT enter theme:1|2 zoom:N width:N click:X,Y move:X,Y drag:X,Y,X,Y menu
 
 #include <chrono>
+#include <clocale>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 #include "../src/app.h"
 
@@ -158,7 +160,166 @@ static void test_settings() {
   CHECK(s.recent.size() == 10 && s.recent[0] == "/f15");
 }
 
-static void put_file(const char* name, const std::string& s) { FILE* f = fopen(name, "wb"); fwrite(s.data(), 1, s.size(), f); fclose(f); }
+static void put_file(const char* name, const std::string& s) {
+  FILE* f = fopen(name, "wb");
+  if (!f) { printf("cannot write %s\n", name); exit(1); }
+  fwrite(s.data(), 1, s.size(), f);
+  fclose(f);
+}
+
+// The tests write files. They do it in a folder of their own.
+struct Scratch {
+  std::filesystem::path was, dir;
+  Scratch() {
+    std::error_code e;
+    was = std::filesystem::current_path(e);
+    dir = std::filesystem::temp_directory_path(e) / ("lmv-tests-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!std::filesystem::create_directory(dir, e)) { puts("no temporary folder"); exit(1); }
+    std::filesystem::current_path(dir, e);
+  }
+  ~Scratch() {
+    std::error_code e;
+    std::filesystem::current_path(was, e);
+    std::filesystem::remove_all(dir, e);
+  }
+};
+
+static std::string bmp(int w, int h) {
+  std::string s(54, 0), row((w * 3 + 3) / 4 * 4, '\x80');
+  auto put = [&](int at, uint32_t v) { for (int i = 0; i < 4; i++) s[at + i] = (char)(v >> 8 * i); };
+  s[0] = 'B'; s[1] = 'M'; s[26] = 1; s[28] = 24;
+  put(2, (uint32_t)(54 + row.size() * h)); put(10, 54); put(14, 40); put(18, w); put(22, h);
+  for (int i = 0; i < h; i++) s += row;
+  return s;
+}
+
+// Each of these once crashed, froze or lost something.
+static void test_regressions() {
+  Doc d = parse("<script>\nfor (i=0;i<n;i++) f(i);\n</script>\n\nafter\n");
+  CHECK(leaf(d, K_PARA) == "after");
+  d = parse("one <script> two\n\nafter\n");
+  CHECK(leaf(d, K_PARA, 1) == "after");
+  d = parse("a <img\nsrc=\"l.png\"\nwidth=\"20\"> b <!-- x\ny > z --> c");
+  CHECK(d.images.size() == 1 && d.images[0].w == 20 && leaf(d, K_PARA) == "a \xEF\xBF\xBC b  c");
+  d = parse("<a href=\"http://x/?a=1&amp;b=2\">s</a> <img src=x alt=\"Q&amp;A\">");
+  CHECK(d.links[0] == "http://x/?a=1&b=2" && d.images[0].alt == "Q&A");
+  d = parse("text\n\n<div id=\"top\"></div>\n\nnext\n\n<h2 id=\"install\">Installation</h2>\n");
+  CHECK(d.anchors.count("top") && d.text.compare(d.anchors["top"], 4, "next") == 0 && d.text.compare(d.anchors["install"], 7, "Install") == 0);
+  CHECK(fold("Č Š Ł Ő") == "č š ł ő" && slugify("Český") == "český");
+
+  for (const char* md : {"```\na:\n\tb\tc\n\t\td\n```\n", "- x\n  ```\n  a:\n  \tb\tc\n  \t\td\n  ```\n", "\ta:\n\t\tb\tc\n\t\t\td\n"}) {
+    d = parse(md);
+    for (const Node& n : d.nodes) if (n.kind == K_CODE) {
+      std::string s = d.source(n.off, n.off + n.len);
+      while (!s.empty() && s.back() == '\n') s.pop_back();
+      if (md[0] == '-') CHECK(s.find("b\tc") != std::string::npos);  // here a tab straddles the list's own indentation
+      else CHECK(s == "a:\n\tb\tc\n\t\td");
+      CHECK(d.text.substr(n.off, n.len).find('\t') == std::string::npos);
+    }
+  }
+
+  std::vector<Image> none(1);
+  std::string words;
+  for (int i = 0; i < 60; i++) words += "word ";
+  Layout l = layout(parse("![" + words + "](x.png)"), none, {0, 300, 0, 0, 1, false});
+  CHECK(l.lines.size() > 3);
+  for (const Frag& f : l.frags) CHECK(f.x + f.w <= 300);
+  std::string head = "|", rule = "|";
+  for (int i = 0; i < 30; i++) { head += "identifier_number_" + std::to_string(i) + "|"; rule += "-|"; }
+  l = layout(parse(head + "\n" + rule + "\n" + head + "\n"), none, {0, 800, 0, 0, 1, false, true});
+  CHECK(l.boxes.empty());
+  for (const Deco& c : l.decos) CHECK(c.x + c.w <= 805);
+
+  auto t = std::chrono::steady_clock::now();
+  std::string many;
+  for (int i = 0; i < 50000; i++) many += "# a\n";
+  CHECK(parse(many).headings.size() == 50000);
+  many = "[a]: <http://x/" + std::string(200000, 'y') + ">\n\n";
+  for (int i = 0; i < 2000; i++) many += "[a]\n";
+  size_t held = 0;
+  for (auto& s : parse(many).links) held += s.size();
+  CHECK(held < (17 << 20));
+  many = "|";
+  for (int i = 0; i < 128; i++) many += "a|";
+  many += "\n|";
+  for (int i = 0; i < 128; i++) many += "-|";
+  for (int i = 0; i < 50000; i++) many += "\n|";
+  CHECK(parse(many).nodes.size() < 600000);
+
+  put_file("t_long.md", "# " + std::string(50000, 'a') + "\n\n" + std::string(200000, 'b') + "\n\na");
+  App a;
+  a.start("outline 1\n");
+  a.resize(900, 700, 1);
+  a.open("t_long.md");
+#ifdef _WIN32
+  WinCanvas c;
+#else
+  CairoCanvas c;
+#endif
+  c.size(900, 700);
+  a.paint(c);
+  std::string marks = "a";
+  for (int i = 0; i < 20000; i++) marks += "\xCC\x81";
+  put_file("t_long.md", marks);
+  a.file_changed();
+  a.mouse_down(800, 65, 1, 0);
+  a.mouse_up(800, 65);
+  CHECK(std::chrono::steady_clock::now() - t < std::chrono::seconds(15));
+
+  // A file that shrinks under a resting pointer or a held scrollbar.
+  std::string big;
+  for (int i = 0; i < 40; i++) big += "## h" + std::to_string(i) + "\n\n";
+  put_file("t_live.md", big);
+  a.open("t_live.md");
+  a.mouse_move(50, 44 + 27 * 20);
+  put_file("t_live.md", "# only\n");
+  a.file_changed();
+  a.mouse_down(50, 44 + 27 * 20, 1, 0);
+  a.mouse_up(50, 44 + 27 * 20);
+  std::string wide = "```\n" + std::string(3000, 'x') + "\n```\n";
+  put_file("t_live.md", wide);
+  a.file_changed();
+  for (int y = 60; y < 200; y++) {
+    a.mouse_down(500, y, 1, 0);
+    a.mouse_move(520, y);
+    put_file("t_live.md", "gone\n");
+    a.file_changed();
+    a.mouse_move(560, y);
+    a.mouse_up(560, y);
+    put_file("t_live.md", wide);
+    a.file_changed();
+  }
+
+  // Pictures above the reader do not move the page when the file is saved.
+  put_file("p.bmp", bmp(40, 600));
+  std::string doc = "![](p.bmp)\n\n![](p.bmp)\n\n";
+  for (int i = 0; i < 100; i++) doc += "Paragraph\n\n";
+  put_file("t_live.md", "x\n");
+  a.file_changed();
+  put_file("t_pics.md", doc);
+  a.open("t_pics.md");
+  a.timer(TIMER_IMAGES);
+  a.wheel(450, 300, 0, -15, 0);
+  int at = a.scroll_y();
+  put_file("t_pics.md", doc + "more\n");
+  a.file_changed();
+  CHECK(a.scroll_y() == at);
+  a.timer(TIMER_IMAGES);
+  CHECK(a.scroll_y() == at && a.images[0].h == 600);
+  put_file("huge.bmp", bmp(4000, 2000));
+  Image im;
+  CHECK(image_load("huge.bmp", im) && im.w == 4000 && im.h == 2000 && im.pixels == 3200 * 1600);
+  image_free(im);
+
+  // Windows share one settings file. One that changed nothing must not undo what another did.
+  App one, two;
+  one.start("theme 0\nwidth 1\nrecent /old.md\n");
+  two.start("theme 0\nwidth 1\nrecent /old.md\n");
+  CHECK(!two.open("/old.md"));
+  std::string disk = one.closing("theme 2\nwidth 3\nrecent /old.md\n");
+  CHECK(disk.find("theme 2\nwidth 3") == 0);
+  CHECK(two.closing(disk).find("/old.md") == std::string::npos);
+}
 
 static void test_app() {
   std::string long_text = "# Top\n\ncopy me\n\n";
@@ -203,8 +364,6 @@ static void test_app() {
   a.open("t_one.md");
   a.paginate(600, 800, 1);
   CHECK(a.page_count() > 5);
-  remove("t_one.md");
-  remove("t_two.md");
 }
 
 static void drive(App& a, int argc, char** argv) {
@@ -304,6 +463,7 @@ static int fuzz(int rounds, int argc, char** argv) {
   srand(1);
   std::vector<std::string> seeds(argc);
   for (int i = 0; i < argc; i++) if (!slurp(argv[i], seeds[i])) return 1;
+  Scratch scratch;
   for (int r = 0; r < rounds; r++) {
     std::string s = seeds[rand() % argc];
     if (s.size() > 20000) s = s.substr(rand() % (s.size() - 20000), 20000);
@@ -349,10 +509,15 @@ int main(int argc, char** argv) {
   if (argc > 3 && !strcmp(argv[1], "--fuzz")) return fuzz(atoi(argv[2]), argc - 3, argv + 3);
   if (argc > 5 && !strcmp(argv[1], "--shot")) return shot(argc - 2, argv + 2);
   if (argc > 2 && !strcmp(argv[1], "--bench")) return bench(argv[2]);
+#ifndef _WIN32
+  setlocale(LC_CTYPE, "C.UTF-8");
+#endif
+  Scratch scratch;
   test_util();
   test_parse();
   test_settings();
   test_app();
+  test_regressions();
   printf("%d checks, %d failed\n", ran, failed);
   return failed != 0;
 }

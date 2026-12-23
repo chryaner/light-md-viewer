@@ -15,6 +15,7 @@ struct Frag {
   int16_t font;
   Ink ink;
   bool code, strike;
+  uint32_t alt, alt_len;  // the part of the alt text to draw, for a picture that did not load
 };
 
 struct Line {
@@ -63,7 +64,7 @@ struct LayoutParams {
   int x, width, top, bottom;
   float scale;        // display scale times zoom
   bool front_open;
-  bool paper = false;  // nothing scrolls on paper, so long code lines wrap
+  bool paper = false;  // nothing scrolls on paper, so long code lines wrap and tables shrink
 };
 
 Layout layout(const Doc& doc, const std::vector<Image>& images, const LayoutParams& p);

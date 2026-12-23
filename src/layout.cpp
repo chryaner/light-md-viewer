@@ -24,6 +24,7 @@ struct Atom {
   int w, pre, post;   // text width, and code padding on either side
   bool space, brk;    // brk: a line may end after this atom
   bool newline;
+  uint32_t alt = 0, alt_len = 0;
 };
 
 struct Engine {
@@ -66,6 +67,7 @@ struct Engine {
     else if (ref.h > 0) { th = (float)ref.h; tw = th * rw / rh; }
     w = std::max(1, px(tw));
     h = std::max(1, px(th));
+    if (h > 32768) { w = std::max(1, (int)((int64_t)w * 32768 / h)); h = 32768; }
     if (w > avail) { h = std::max(1, (int)((int64_t)h * avail / w)); w = avail; }
   }
 
@@ -80,8 +82,13 @@ struct Engine {
         int w, h;
         image_size(r.img, avail, w, h);
         const std::string& alt = d.images[r.img].alt;
-        if (!w) w = text_width(font, alt.data(), alt.size());
-        atoms.push_back({r.off, r.len, (int)ri, w, 0, 0, false, true, false});
+        if (w || alt.empty()) { atoms.push_back({r.off, r.len, (int)ri, w, 0, 0, false, true, false}); continue; }
+        for (size_t a = 0, e; a < alt.size(); a = e) {
+          bool sp = is_space(alt[a]);
+          for (e = a + 1; e < alt.size() && is_space(alt[e]) == sp;) e++;
+          int width = sp ? text_width(font, " ", 1) : text_width(font, alt.data() + a, e - a);
+          atoms.push_back({r.off, r.len, (int)ri, width, 0, 0, sp, sp || e == alt.size(), false, (uint32_t)a, (uint32_t)(sp ? 0 : e - a)});
+        }
         continue;
       }
       size_t begin = atoms.size();
@@ -104,6 +111,7 @@ struct Engine {
   }
 
   void emit_line(size_t a, size_t b, int x, int width, int& y, const Style& s, Align align) {
+    if (y > 1 << 29) return;  // a thousand very tall pictures would overflow the page
     while (b > a && (atoms[b - 1].space || atoms[b - 1].newline)) b--;
     int fs = em(s.em), lh = px(16 * s.em * s.line);
     FontMetrics body = font_metrics(font_get(false, s.bold, false, std::max(1, fs)));
@@ -131,7 +139,7 @@ struct Engine {
         int iw = 0, ih = 0;
         if (r.flags & RF_IMAGE) image_size(r.img, width, iw, ih);
         out.frags.push_back({cx, t.w, ih, t.off, t.len, r.link, r.img, (int16_t)font_for(r, s), ink_for(r, s.ink),
-                             (r.flags & RF_CODE) != 0, (r.flags & RF_STRIKE) != 0});
+                             (r.flags & RF_CODE) != 0, (r.flags & RF_STRIKE) != 0, t.alt, t.alt_len});
       }
       cx += t.w + t.post;
     }
@@ -142,31 +150,42 @@ struct Engine {
 
   // Cuts a word that is wider than the whole column so it wraps instead of running off the page.
   void chop(int width, const Style& s) {
-    for (size_t i = 0; i < atoms.size(); i++) {
-      if (atoms[i].w <= width || atoms[i].space || (d.runs[atoms[i].run].flags & RF_IMAGE)) continue;
-      int font = font_for(d.runs[atoms[i].run], s);
-      const char* t = d.text.data() + atoms[i].off;
-      // No glyph is narrower than a pixel or longer than four bytes, which bounds the search.
-      size_t len = atoms[i].len, lo = 1, hi = std::min(len, (size_t)width * 4 + 4);
-      while (lo < hi) {
-        size_t mid = (lo + hi + 1) / 2, whole = mid;
-        while (whole && whole < len && utf8_cont(t[whole])) whole--;
-        if (text_width(font, t, whole) <= width) lo = mid; else hi = mid - 1;
-      }
-      while (lo > 1 && utf8_cont(t[lo])) lo--;
-      while (lo < len && utf8_cont(t[lo])) lo++;
-      if (lo >= len) continue;
-      Atom rest = atoms[i];
-      rest.off += (uint32_t)lo;
-      rest.len -= (uint32_t)lo;
-      rest.pre = 0;
-      atoms[i].len = (uint32_t)lo;
-      atoms[i].w = text_width(font, t, lo);
-      rest.w -= atoms[i].w;
-      atoms[i].post = 0;
-      atoms[i].brk = true;
-      atoms.insert(atoms.begin() + i + 1, rest);
+    auto too_wide = [&](const Atom& a) { return a.w > width && !a.space && (a.alt_len || !(d.runs[a.run].flags & RF_IMAGE)); };
+    if (std::none_of(atoms.begin(), atoms.end(), too_wide)) return;
+    std::vector<Atom> all;
+    all.swap(atoms);
+    for (Atom a : all) {
+      while (too_wide(a)) if (!cut(a, width, s)) break;
+      atoms.push_back(a);
     }
+  }
+
+  // Places as much of the word as fits, and leaves the rest in `a`.
+  bool cut(Atom& a, int width, const Style& s) {
+    const Run& r = d.runs[a.run];
+    int font = font_for(r, s);
+    const char* t = a.alt_len ? d.images[r.img].alt.data() + a.alt : d.text.data() + a.off;
+    // No glyph is narrower than a pixel or longer than four bytes, which bounds the search.
+    size_t len = a.alt_len ? a.alt_len : a.len, lo = 1, hi = std::min(len, (size_t)width * 4 + 4);
+    while (lo < hi) {
+      size_t mid = (lo + hi + 1) / 2, whole = mid;
+      while (whole && whole < len && utf8_cont(t[whole])) whole--;
+      if (text_width(font, t, whole) <= width) lo = mid; else hi = mid - 1;
+    }
+    while (lo > 1 && utf8_cont(t[lo])) lo--;
+    while (lo < len && utf8_cont(t[lo])) lo++;
+    if (lo >= len) return false;
+    Atom head = a;
+    (a.alt_len ? head.alt_len : head.len) = (uint32_t)lo;
+    head.w = text_width(font, t, lo);
+    head.post = 0;
+    head.brk = true;
+    atoms.push_back(head);
+    (a.alt_len ? a.alt : a.off) += (uint32_t)lo;
+    (a.alt_len ? a.alt_len : a.len) -= (uint32_t)lo;
+    a.pre = 0;
+    a.w -= head.w;
+    return true;
   }
 
   void flow_text(const Node& n, int x, int width, int& y, const Style& s, Align align) {
@@ -239,7 +258,7 @@ struct Engine {
               continue;
             }
           }
-          out.frags.push_back({cx, w, 0, at, e - at, -1, -1, (int16_t)font, ink_for(r, base), false, false});
+          out.frags.push_back({cx, w, 0, at, e - at, -1, -1, (int16_t)font, ink_for(r, base), false, false, 0, 0});
           cx += w;
           at = e;
         }
@@ -261,6 +280,7 @@ struct Engine {
   void table(int id, int x, int width, int& y) {
     const Node& t = d.nodes[id];
     int cols = std::max(1, t.num), padx = px(13), pady = px(6);
+    if (p.paper) padx = std::min(padx, std::max(1, width / (cols * 4)));
     Style s{0.95f, 1.65f};
     std::vector<int> want(cols, 0), need(cols, 0);
     for (int r = t.child; r >= 0; r = d.nodes[r].next) {
@@ -289,8 +309,12 @@ struct Engine {
       sum = 0;
       for (int c = 0; c < cols; c++) { cw[c] = need[c] + (int)((want[c] - need[c]) * slack / give); sum += cw[c]; }
     }
+    if (p.paper && least > avail) {
+      sum = 0;
+      for (int c = 0; c < cols; c++) { cw[c] = std::max(1, (int)((int64_t)need[c] * avail / least)); sum += cw[c]; }
+    }
     int total = sum + chrome, b = -1, top = y;
-    if (total > width) {
+    if (total > width && !p.paper) {
       b = (int)out.boxes.size();
       out.boxes.push_back({x, y, width, 0, total, 0, id});
     }

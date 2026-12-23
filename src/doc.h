@@ -54,8 +54,11 @@ struct Heading {
   std::string text;
 };
 
+struct Tab { uint32_t off, len; };  // `len` spaces in the text that stand for one tab
+
 struct Doc {
   std::string text;
+  std::vector<Tab> tabs;
   std::vector<Node> nodes;
   std::vector<Run> runs;
   std::vector<std::string> links;
@@ -63,6 +66,8 @@ struct Doc {
   std::vector<Heading> headings;
   std::unordered_map<std::string, uint32_t> anchors;
   uint32_t front_len = 0;
+
+  std::string source(uint32_t from, uint32_t to) const;  // text with its tabs put back
 };
 
 Doc parse(const std::string& markdown);

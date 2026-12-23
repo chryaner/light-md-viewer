@@ -261,6 +261,9 @@ static void save() {
   WINDOWPLACEMENT wp = {sizeof wp};
   if (GetWindowPlacement(win, &wp)) {
     RECT r = wp.rcNormalPosition;
+    // Measured from the work area, while creating a window takes screen coordinates.
+    MONITORINFO m = {sizeof m};
+    if (GetMonitorInfoW(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST), &m)) OffsetRect(&r, m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     int v[] = {(int)r.left, (int)r.top, (int)(r.right - r.left), (int)(r.bottom - r.top)};
     std::copy(v, v + 4, app.settings.win);
     app.settings.maximized = wp.showCmd == SW_SHOWMAXIMIZED || (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED));
@@ -405,7 +408,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
   if (!win) return 1;
   if (!placed) {
     int k = GetDpiForWindow(win);
-    SetWindowPos(win, nullptr, 0, 0, 900 * k / 96, 800 * k / 96, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT at;
+    MONITORINFO m = {sizeof m};
+    GetWindowRect(win, &at);
+    GetMonitorInfoW(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST), &m);
+    int w = std::min<int>(900 * k / 96, m.rcWork.right - m.rcWork.left), h = std::min<int>(800 * k / 96, m.rcWork.bottom - m.rcWork.top);
+    SetWindowPos(win, nullptr, std::min<int>(at.left, m.rcWork.right - w), std::min<int>(at.top, m.rcWork.bottom - h), w, h, SWP_NOZORDER | SWP_NOACTIVATE);
   }
   host::theme_changed(app.dark);
   // The opening animation lasts longer than starting the program does.

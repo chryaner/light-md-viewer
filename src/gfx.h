@@ -9,7 +9,8 @@ using Color = uint32_t;  // 0xRRGGBB
 constexpr Color NO_COLOR = 0xFFFFFFFF;
 
 struct Image {
-  int w = 0, h = 0;
+  int w = 0, h = 0;    // of the file
+  int64_t pixels = 0;  // kept in memory
   void* handle = nullptr;
 };
 
@@ -18,6 +19,9 @@ struct FontMetrics { int ascent, descent; };
 int font_get(bool mono, bool bold, bool italic, int px);
 FontMetrics font_metrics(int font);
 int text_width(int font, const char* s, size_t n);
+
+// Pictures are kept with a short side of at most this, which is wider than a column of text.
+constexpr int IMAGE_SIDE = 1600;
 
 bool image_load(const std::string& path, Image& out);
 void image_free(Image& img);

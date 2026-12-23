@@ -1,6 +1,7 @@
 #include "linux.h"
 
 #include <dlfcn.h>
+#include <sys/stat.h>
 #include <pango/pangocairo.h>
 
 #include <algorithm>
@@ -147,8 +148,9 @@ void CairoCanvas::unclip() { cairo_reset_clip(cr); }
 void CairoCanvas::image(const Image& img, int x, int y, int iw, int ih) {
   cairo_save(cr);
   cairo_translate(cr, x, y);
-  cairo_scale(cr, (double)iw / img.w, (double)ih / img.h);
-  cairo_set_source_surface(cr, (cairo_surface_t*)img.handle, 0, 0);
+  auto* s = (cairo_surface_t*)img.handle;
+  cairo_scale(cr, (double)iw / cairo_image_surface_get_width(s), (double)ih / cairo_image_surface_get_height(s));
+  cairo_set_source_surface(cr, s, 0, 0);
   cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
   cairo_paint(cr);
   cairo_restore(cr);
@@ -162,16 +164,19 @@ namespace {
 struct Pixbuf {
   void* (*info)(const char*, int*, int*);
   void* (*load)(const char*, void**);
+  void* (*load_scaled)(const char*, int, int, int, void**);
   int (*width)(void*), (*height)(void*), (*stride)(void*), (*channels)(void*);
   const unsigned char* (*pixels)(void*);
+  void* (*upright)(void*);
   bool ok = false;
   Pixbuf() {
     void* lib = dlopen("libgdk_pixbuf-2.0.so.0", RTLD_LAZY);
     if (!lib) return;
     auto get = [&](auto& f, const char* name) { f = reinterpret_cast<std::remove_reference_t<decltype(f)>>(dlsym(lib, name)); return f != nullptr; };
-    ok = get(info, "gdk_pixbuf_get_file_info") && get(load, "gdk_pixbuf_new_from_file") && get(width, "gdk_pixbuf_get_width") &&
+    ok = get(info, "gdk_pixbuf_get_file_info") && get(load, "gdk_pixbuf_new_from_file") &&
+         get(load_scaled, "gdk_pixbuf_new_from_file_at_scale") && get(width, "gdk_pixbuf_get_width") &&
          get(height, "gdk_pixbuf_get_height") && get(stride, "gdk_pixbuf_get_rowstride") && get(channels, "gdk_pixbuf_get_n_channels") &&
-         get(pixels, "gdk_pixbuf_get_pixels");
+         get(pixels, "gdk_pixbuf_get_pixels") && get(upright, "gdk_pixbuf_apply_embedded_orientation");
   }
 };
 }  // namespace
@@ -179,9 +184,19 @@ struct Pixbuf {
 bool image_load(const std::string& file, Image& out) {
   static Pixbuf lib;
   int w = 0, h = 0;
+  struct stat st;
+  if (stat(file.c_str(), &st) || !S_ISREG(st.st_mode)) return false;  // reading a pipe would never end
   if (!lib.ok || !lib.info(file.c_str(), &w, &h) || w <= 0 || h <= 0 || (int64_t)w * h > 100000000) return false;
-  void* pb = lib.load(file.c_str(), nullptr);
+  int side = std::min(w, h), full_w = w, full_h = h;
+  void* pb = side <= IMAGE_SIDE ? lib.load(file.c_str(), nullptr)
+           : lib.load_scaled(file.c_str(), (int)((int64_t)w * IMAGE_SIDE / side), (int)((int64_t)h * IMAGE_SIDE / side), 0, nullptr);
   if (!pb) return false;
+  w = lib.width(pb);
+  if (void* turned = lib.upright(pb)) {
+    g_object_unref(pb);
+    pb = turned;
+  }
+  if (lib.width(pb) != w) std::swap(full_w, full_h);
   w = lib.width(pb);
   h = lib.height(pb);
   int stride = lib.stride(pb), ch = lib.channels(pb);
@@ -201,7 +216,7 @@ bool image_load(const std::string& file, Image& out) {
       }
     }
     cairo_surface_mark_dirty(s);
-    out = {w, h, s};
+    out = {full_w, full_h, (int64_t)w * h, s};
   } else {
     cairo_surface_destroy(s);
   }

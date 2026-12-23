@@ -62,8 +62,12 @@ static bool same_path(const std::string& a, const std::string& b) {
 #endif
 }
 
-void Settings::add_recent(const std::string& path) {
+void Settings::drop_recent(const std::string& path) {
   for (size_t i = 0; i < recent.size(); i++) if (same_path(recent[i], path)) recent.erase(recent.begin() + i--);
+}
+
+void Settings::add_recent(const std::string& path) {
+  drop_recent(path);
   recent.insert(recent.begin(), path);
   if (recent.size() > 10) recent.resize(10);
 }

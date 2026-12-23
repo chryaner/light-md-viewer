@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 
 #ifndef VERSION
 #define VERSION "dev"
@@ -34,12 +35,15 @@ int mid_baseline(int font, int y, int h) {
 }
 
 std::string fit(int font, std::string s, int w) {
-  if (count_width(font, s) <= w) return s;
-  while (!s.empty() && count_width(font, s + "\xE2\x80\xA6") > w) {
-    do s.pop_back(); while (!s.empty() && utf8_cont(s.back()));
-    if (!s.empty() && (unsigned char)s.back() >= 0xC0) s.pop_back();
+  // No glyph is narrower than a pixel or longer than four bytes, which bounds what is worth measuring.
+  size_t lo = 0, hi = std::min(s.size(), (size_t)std::max(0, w) * 4 + 4);
+  if (hi == s.size() && count_width(font, s) <= w) return s;
+  auto whole = [&](size_t n) { while (n && n < s.size() && utf8_cont(s[n])) n--; return n; };
+  while (lo < hi) {
+    size_t mid = (lo + hi + 1) / 2;
+    if (count_width(font, s.substr(0, whole(mid)) + "\xE2\x80\xA6") <= w) lo = mid; else hi = mid - 1;
   }
-  return s + "\xE2\x80\xA6";
+  return s.substr(0, whole(lo)) + "\xE2\x80\xA6";
 }
 
 }  // namespace
@@ -50,6 +54,7 @@ const Theme& theme_for(bool dark) { return dark ? DARK : LIGHT; }
 
 void App::start(const std::string& s) {
   settings.load(s);
+  loaded = settings;
   dark = settings.theme ? settings.theme == 2 : host::system_dark();
 }
 
@@ -57,7 +62,9 @@ bool App::open(const std::string& file, bool remember) {
   std::string full = host::full_path(file), data;
   if (!is_viewable(full)) { host::message("Only .md, .markdown and .txt files can be opened.", true); return false; }
   if (!host::read_file(full, data)) {
-    for (size_t i = 0; i < settings.recent.size(); i++) if (settings.recent[i] == full) settings.recent.erase(settings.recent.begin() + i--);
+    settings.drop_recent(full);
+    opened.erase(std::remove(opened.begin(), opened.end(), full), opened.end());
+    gone.push_back(full);
     host::message("Could not open " + full, true);
     return false;
   }
@@ -79,13 +86,23 @@ bool App::open(const std::string& file, bool remember) {
 void App::rebuild(const std::string& data, bool same) {
   data_seen = data;
   int kept_scroll = scroll;
+  // Pictures the new text still has stay up until they are read again, so a reload does not move the page.
+  std::unordered_multimap<std::string, Image> old;
+  for (size_t i = 0; i < images.size(); i++) if (images[i].handle) old.emplace(doc.images[i].src, images[i]);
   doc = parse(data);
-  for (Image& i : images) image_free(i);
   images.assign(doc.images.size(), Image{});
+  if (same) for (size_t i = 0; i < images.size(); i++) {
+    auto it = old.find(doc.images[i].src);
+    if (it == old.end()) continue;
+    images[i] = it->second;
+    old.erase(it);
+  }
+  for (auto& i : old) image_free(i.second);
   next_image = 0;
   folded.clear();
   sel_a = sel_b = 0;
-  hover_code = copied = -1;
+  hover_item = copied = down_link = outline_active = -1;
+  if (drag == DRAG_TEXT) drag = NO_DRAG;
   if (!same) { scroll = outline_scroll = 0; front_open = false; }
   relayout(false);
   if (same) {
@@ -132,8 +149,10 @@ void App::relayout(bool keep_place) {
   int column = std::min(avail, preset ? (int)(preset * s) : avail), pad = std::min((int)(PAD * s), column / 8);
   LayoutParams p{side() + (avail - column) / 2 + pad, column - 2 * pad, px(TOP), px(BOTTOM), s, front_open};
   lay = layout(doc, images, p);
+  if (drag == DRAG_BOX) drag = NO_DRAG;
   if (keep) set_scroll(y_of(at) + into);
   set_scroll(scroll);
+  hover_code = mx >= side() ? hit_code(mx, my) : -1;
   place_buttons();
 }
 
@@ -202,16 +221,16 @@ int App::hit_frag(int x, int y, uint32_t& off, bool exact) const {
     if (x >= f.x + f.w && i + 1 < line->frag1) continue;
     if (exact && (x < f.x || x >= f.x + f.w)) return -1;
     const char* s = doc.text.data() + f.off;
-    uint32_t n = 0;
-    int before = 0;
-    while (n < f.len) {
-      uint32_t m = n + 1;
-      while (m < f.len && utf8_cont(s[m])) m++;
-      int w = f.img >= 0 ? f.w : text_width(f.font, s, m);
-      if (x < f.x + (before + w) / 2) break;
-      before = w;
-      n = m;
+    auto width = [&](uint32_t n) { return f.img >= 0 ? (n ? f.w : 0) : text_width(f.font, s, n); };
+    auto whole = [&](uint32_t n) { while (n && n < f.len && utf8_cont(s[n])) n--; return n; };
+    uint32_t lo = 0, hi = f.len;
+    while (lo < hi) {
+      uint32_t mid = lo + (hi - lo + 1) / 2;
+      if (width(whole(mid)) <= x - f.x) lo = mid; else hi = mid - 1;
     }
+    uint32_t n = whole(lo), next = n + 1;
+    while (next < f.len && utf8_cont(s[next])) next++;
+    if (n < f.len && x >= f.x + (width(n) + width(next)) / 2) n = next;
     off = f.off + n;
     return (int)i;
   }
@@ -333,27 +352,34 @@ void App::follow(const std::string& href) {
 
 void App::copy_code(int b) {
   const Node& n = doc.nodes[lay.boxes[b].node];
-  host::set_clipboard(doc.text.substr(n.off, n.len));
+  host::set_clipboard(doc.source(n.off, n.off + n.len));
   copied = b;
   host::set_timer(TIMER_COPIED, 1200);
   host::invalidate();
 }
 
-std::string App::selected_text() const {
+std::string App::selected_text(bool tabs) const {
   uint32_t a = std::min(sel_a, sel_b), b = std::min((uint32_t)doc.text.size(), std::max(sel_a, sel_b));
-  std::string s = doc.text.substr(a, b - a);
+  std::string s = tabs ? doc.source(a, b) : doc.text.substr(a, b - a);
   for (size_t at; (at = s.find("\xEF\xBF\xBC")) != std::string::npos;) s.erase(at, 3);
   while (!s.empty() && s.back() == '\n') s.pop_back();
   return s;
 }
 
-// Every document has its own window and they share one settings file, so this window's history is
-// added to what the others wrote since it opened.
+// Every document has its own window and they share one settings file, so this window adds its history
+// to what the others wrote since it opened, and only the settings it changed itself.
 std::string App::closing(const std::string& on_disk) {
   if (!path.empty()) settings.add_place(path, scroll ? (int)top_offset() : 0);
   Settings now;
   now.load(on_disk);
   if (cleared) now.recent.clear();
+  for (auto& f : gone) now.drop_recent(f);
+  if (!on_disk.empty()) {
+    if (settings.theme == loaded.theme) settings.theme = now.theme;
+    if (settings.width == loaded.width) settings.width = now.width;
+    if (settings.zoom == loaded.zoom) settings.zoom = now.zoom;
+    if (settings.outline == loaded.outline) settings.outline = now.outline;
+  }
   for (auto& f : opened) {
     now.add_recent(f);
     now.add_place(f, settings.place(f));
@@ -363,6 +389,13 @@ std::string App::closing(const std::string& on_disk) {
   return settings.save();
 }
 
+// One small file can hold a huge picture, and a document can name it many times.
+void App::load_image(const std::string& file, Image& out) {
+  int64_t held = 0;
+  for (const Image& i : images) held += i.pixels;
+  if (held < 200000000) image_load(file, out);
+}
+
 void App::timer(TimerId id) {
   if (id == TIMER_TOAST) toast.clear();
   else if (id == TIMER_COPIED) copied = -1;
@@ -370,14 +403,18 @@ void App::timer(TimerId id) {
     // Images wait until the text is on screen. Remote ones are never fetched: only a path on this
     // machine gets past resolve_local.
     std::string dir = dir_name(path);
-    bool got = false;
+    bool moved = false;
     for (int budget = 4; next_image < images.size() && budget; next_image++) {
       std::string file = resolve_local(dir, doc.images[next_image].src);
       if (file.empty()) continue;
-      got |= image_load(file, images[next_image]);
+      Image &was = images[next_image], now;
+      load_image(file, now);
+      moved |= now.w != was.w || now.h != was.h;
+      image_free(was);
+      was = now;
       budget--;
     }
-    if (got) relayout(true);
+    if (moved) relayout(true);
     if (next_image < images.size()) host::set_timer(TIMER_IMAGES, 1);
   }
   host::invalidate();
@@ -388,7 +425,7 @@ void App::timer(TimerId id) {
 void App::open_find() {
   finding = true;
   if (sel_a != sel_b) {
-    std::string s = selected_text();
+    std::string s = selected_text(false);
     if (s.size() < 100 && s.find('\n') == std::string::npos) query = s;
   }
   update_find(true);
@@ -487,8 +524,8 @@ void App::open_menu() {
 
   int w = std::min(px(270), W - px(20)), rows = 0, seps = 0;
   for (auto& i : menu) i.cmd || !i.label.empty() ? rows++ : seps++;
-  // A short window gets tighter rows rather than items out of reach.
-  int room = H - px(60), row = std::min(px(26), std::max(px(14), (room - seps * px(9) - px(12)) / rows));
+  // A short window gets tighter rows, and below that the menu scrolls.
+  int room = H - px(60), row = std::min(px(26), std::max(px(18), (room - seps * px(9) - px(12)) / rows));
   int x = W - w - px(22), y = px(50);
   menu_rect = {x, y, w, rows * row + seps * px(9) + px(12)};
   y += px(6);
@@ -499,6 +536,14 @@ void App::open_menu() {
   }
   menu_open = true;
   menu_hot = -1;
+  host::invalidate();
+}
+
+void App::move_menu(int d) {
+  int y = std::min(px(50), std::max(std::min(px(50), H - px(8) - menu_rect.h), menu_rect.y + d));
+  d = y - menu_rect.y;
+  menu_rect.y = y;
+  for (auto& i : menu) i.r.y += d;
   host::invalidate();
 }
 
@@ -541,6 +586,11 @@ void App::key(Key k, char ch, int mods) {
       for (int tries = 0; tries < n; tries++) {
         i = (i + step + n) % n;
         if (menu[i].enabled && menu[i].cmd) { menu_hot = i; break; }
+      }
+      if (menu_hot >= 0) {
+        const Rect& r = menu[menu_hot].r;
+        if (r.y < px(50)) move_menu(px(56) - r.y);
+        else if (r.y + r.h > H - px(8)) move_menu(H - px(14) - r.y - r.h);
       }
       host::invalidate();
       return;
@@ -626,7 +676,8 @@ void App::mouse_down(int x, int y, int clicks, int) {
     return;
   }
   if (x < side()) {
-    if (hover_item >= 0) go_to(doc.headings[hover_item].off, px(12));
+    int i = outline_row(y);
+    if (i >= 0) go_to(doc.headings[i].off, px(12));
     return;
   }
   if (hover_code >= 0 && hover_code < (int)lay.boxes.size() && copy_rect(hover_code).has(x, y)) { copy_code(hover_code); return; }
@@ -685,6 +736,12 @@ void App::mouse_move(int x, int y) {
   }
 }
 
+int App::outline_row(int y) const {
+  y += outline_scroll - px(44);
+  int row = y / px(27);
+  return y >= 0 && row < (int)doc.headings.size() ? row : -1;
+}
+
 void App::update_hover(int x, int y) {
   Cmd was = hot;
   int code_was = hover_code, item_was = hover_item, menu_was = menu_hot;
@@ -697,8 +754,8 @@ void App::update_hover(int x, int y) {
   } else {
     for (auto& b : buttons) if (b.r.has(x, y)) { hot = b.cmd; cur = b.cmd == C_FIND_FIELD ? CUR_TEXT : CUR_HAND; }
     if (!hot && x < side()) {
-      int row = (y + outline_scroll - px(44)) / px(27);
-      if (y + outline_scroll >= px(44) && row < (int)doc.headings.size()) { hover_item = row; cur = CUR_HAND; }
+      hover_item = outline_row(y);
+      if (hover_item >= 0) cur = CUR_HAND;
     } else if (!hot && x < W - px(BAR)) {
       hover_code = hit_code(x, y);
       uint32_t off;
@@ -733,11 +790,12 @@ void App::mouse_leave() {
 
 void App::wheel(int x, int y, float dx, float dy, int mods) {
   if (mods & WITH_CTRL) { if (dy) set_zoom(settings.zoom + (dy > 0 ? 1 : -1)); return; }
-  if (menu_open) return;
+  if (menu_open) { move_menu((int)(dy * px(60))); update_hover(x, y); return; }
   if (mods & WITH_SHIFT) { dx = -dy; dy = 0; }
   if (x < side()) {
     int most = std::max(0, (int)doc.headings.size() * px(27) + px(68) - H);
     outline_scroll = std::min(std::max(0, outline_scroll - (int)(dy * px(81))), most);
+    update_hover(x, y);
     host::invalidate();
     return;
   }
@@ -837,7 +895,7 @@ void App::paint_doc(Canvas& c, const Layout& l, const Theme& t, int dx, int dy, 
           const Image& im = images[f.img];
           if (im.handle) { c.image(im, x, base - f.h, f.w, f.h); continue; }
           const std::string& alt = doc.images[f.img].alt;
-          c.text(f.font, x, base, alt.data(), alt.size(), t.ink[f.link >= 0 ? I_LINK : I_MUTED]);
+          c.text(f.font, x, base, alt.data() + f.alt, f.alt_len, t.ink[f.link >= 0 ? I_LINK : I_MUTED]);
           continue;
         }
         c.text(f.font, x, base, s, f.len, t.ink[f.ink]);
@@ -895,6 +953,12 @@ void App::paint_outline(Canvas& c, const Theme& t) {
   uint32_t reached = 0;
   for (const Line& l : lay.lines) if (l.y <= y && l.frag1 > l.frag0) reached = std::max(reached, lay.frags[l.frag0].off);
   for (size_t i = 0; i < doc.headings.size(); i++) if (doc.headings[i].off <= reached) active = (int)i;
+  if (active != outline_active) {
+    outline_active = active;
+    int at = px(44) + std::max(0, active) * row;
+    if (at < outline_scroll + px(44)) outline_scroll = at - px(44);
+    if (at + 2 * row > outline_scroll + H) outline_scroll = std::max(0, at + 2 * row - H);
+  }
   for (size_t i = 0; i < doc.headings.size(); i++) {
     const Heading& h = doc.headings[i];
     int ry = px(44) + (int)i * row - outline_scroll;
@@ -979,7 +1043,7 @@ void App::paint_panels(Canvas& c, const Theme& t) {
 void App::paginate(int w, int h, float scale) {
   for (; next_image < images.size(); next_image++) {
     std::string file = resolve_local(dir_name(path), doc.images[next_image].src);
-    if (!file.empty()) image_load(file, images[next_image]);
+    if (!file.empty() && !images[next_image].handle) load_image(file, images[next_image]);
   }
   paper = layout(doc, images, {0, w, 0, 0, scale, front_open, true});
   paper_h = h;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 
 #include "../third_party/md4c/md4c.h"
 #include "util.h"
@@ -24,7 +25,48 @@ std::string slugify(const std::string& s) {
   return out;
 }
 
+std::string Doc::source(uint32_t from, uint32_t to) const {
+  std::string out;
+  auto t = std::partition_point(tabs.begin(), tabs.end(), [&](const Tab& z) { return z.off < from; });
+  for (; t != tabs.end() && t->off + t->len <= to; ++t) {
+    out.append(text, from, t->off - from);
+    out += '\t';
+    from = t->off + t->len;
+  }
+  return out.append(text, from, to - from);
+}
+
 namespace {
+
+void decode_entity(const char* s, size_t n, std::string& out) {
+  if (n > 3 && s[1] == '#') {
+    bool x = lower(s[2]) == 'x';
+    utf8_put(out, (uint32_t)strtoul(std::string(s + (x ? 3 : 2), s + n).c_str(), nullptr, x ? 16 : 10));
+  } else if (const ENTITY* e = entity_lookup(s, n)) {
+    utf8_put(out, e->codepoints[0]);
+    if (e->codepoints[1]) utf8_put(out, e->codepoints[1]);
+  } else {
+    out.append(s, n);
+  }
+}
+
+// The length of the entity at `s`, or 0.
+size_t entity_length(const char* s, const char* end) {
+  const char* e = s + 1;
+  while (e < end && e - s < 32 && *e != ';' && !is_space(*e)) e++;
+  return e < end && *e == ';' ? e + 1 - s : 0;
+}
+
+std::string decode(const std::string& s) {
+  std::string out;
+  for (size_t i = 0; i < s.size();) {
+    size_t n = s[i] == '&' ? entity_length(&s[i], s.data() + s.size()) : 0;
+    if (n) decode_entity(&s[i], n, out);
+    else out += s[i], n = 1;
+    i += n;
+  }
+  return out;
+}
 
 // Nesting costs stack in layout. Past this depth containers stop indenting, so a hostile file made
 // of ten thousand '>' cannot overflow it.
@@ -38,11 +80,16 @@ struct Builder {
   uint16_t flags = 0;
   int bold = 0, italic = 0, code = 0, strike = 0;
   std::vector<int> link;
+  size_t addresses = 0, cells = 0;
+  std::unordered_map<std::string, int> slugs;  // how often each was used
   int img = -1, img_depth = 0;
   std::string lang;
   std::vector<Align> align;
-  int skip = 0;            // inside <script> or <style>
+  std::string skip;        // "</script" or "</style" while inside one
   std::string html;
+  std::string span;        // an inline tag or comment that continues on the next line
+  const char *src = nullptr, *src_end = nullptr;
+  uint32_t line0 = 0, col = 0;  // where the current line of code starts, and its width so far
   bool pre = false;
 
   int parent() const {
@@ -81,6 +128,8 @@ struct Builder {
     n.off = (uint32_t)d.text.size();
     n.run0 = (uint32_t)d.runs.size();
     n.align = align.empty() ? A_LEFT : align.back();
+    line0 = n.off;
+    col = 0;
     return n;
   }
 
@@ -92,7 +141,7 @@ struct Builder {
     if (n.kind == K_HEAD && n.len) {
       std::string t = d.text.substr(n.off, n.len);
       std::string slug = slugify(t), id = slug;
-      for (int i = 1; d.anchors.count(id); i++) id = slug + "-" + std::to_string(i);
+      for (int& i = slugs[slug]; d.anchors.count(id);) id = slug + "-" + std::to_string(++i);
       if (!id.empty()) d.anchors[id] = n.off;
       for (size_t at; (at = t.find("\xEF\xBF\xBC")) != std::string::npos;) t.erase(at, 3);
       size_t b = t.find_first_not_of(' ');
@@ -114,7 +163,7 @@ struct Builder {
   }
 
   void put(const char* s, size_t n) {
-    if (!n || skip) return;
+    if (!n || !skip.empty()) return;
     if (img >= 0) { d.images[img].alt.append(s, n); return; }
     need_leaf();
     uint16_t f = (bold ? RF_BOLD : 0) | (italic ? RF_ITALIC : 0) | (code ? RF_CODE : 0) | (strike ? RF_STRIKE : 0);
@@ -140,24 +189,14 @@ struct Builder {
 
   void entity(const char* s, size_t n) {
     std::string out;
-    if (n > 3 && s[1] == '#') {
-      bool x = lower(s[2]) == 'x';
-      utf8_put(out, (uint32_t)strtoul(std::string(s + (x ? 3 : 2), s + n).c_str(), nullptr, x ? 16 : 10));
-    } else if (const ENTITY* e = entity_lookup(s, n)) {
-      utf8_put(out, e->codepoints[0]);
-      if (e->codepoints[1]) utf8_put(out, e->codepoints[1]);
-    } else {
-      out.assign(s, n);
-    }
+    decode_entity(s, n, out);
     put(out.data(), out.size());
   }
 
   void html_text(const char* s, const char* end) {
     while (s < end) {
       if (*s == '&') {
-        const char* e = s + 1;
-        while (e < end && e - s < 32 && *e != ';' && !is_space(*e)) e++;
-        if (e < end && *e == ';') { entity(s, e + 1 - s); s = e + 1; continue; }
+        if (size_t n = entity_length(s, end)) { entity(s, n); s += n; continue; }
       }
       if (is_space(*s) && !pre) {
         while (s < end && is_space(*s)) s++;
@@ -184,11 +223,11 @@ struct Builder {
       char q = tag[i];
       if (q == '"' || q == '\'') {
         size_t e = tag.find(q, i + 1);
-        return tag.substr(i + 1, e == std::string::npos ? e : e - i - 1);
+        return decode(tag.substr(i + 1, e == std::string::npos ? e : e - i - 1));
       }
       size_t e = i;
       while (e < tag.size() && !is_space(tag[e]) && tag[e] != '>') e++;
-      return tag.substr(i, e - i);
+      return decode(tag.substr(i, e - i));
     }
     return "";
   }
@@ -207,9 +246,13 @@ struct Builder {
     size_t i = closing, e = i;
     while (e < t.size() && (is_alpha(t[e]) || is_digit(t[e]))) e++;
     std::string n = lower(t.substr(i, e - i));
-    if (n == "script" || n == "style") { bump(skip, closing); return; }
-    if (skip) return;
+    if (n == "script" || n == "style") { if (!closing) skip = "</" + n; return; }
+    element(t, n, closing);
+    std::string id = closing ? "" : attr(t, "id");
+    if (!id.empty()) d.anchors.emplace(id, (uint32_t)d.text.size());
+  }
 
+  void element(const std::string& t, const std::string& n, bool closing) {
     if (n == "b" || n == "strong") bump(bold, closing);
     else if (n == "i" || n == "em") bump(italic, closing);
     else if (n == "code" || n == "kbd" || n == "samp" || n == "tt") bump(code, closing);
@@ -220,8 +263,7 @@ struct Builder {
       if (!r.src.empty()) put_image(r);
     } else if (n == "a") {
       if (closing) { if (!link.empty()) link.pop_back(); return; }
-      std::string id = attr(t, "id");
-      if (id.empty()) id = attr(t, "name");
+      std::string id = attr(t, "name");
       if (!id.empty()) d.anchors.emplace(id, (uint32_t)d.text.size());
       std::string href = attr(t, "href");
       if (!href.empty()) d.links.push_back(href);
@@ -249,6 +291,15 @@ struct Builder {
   void raw_html(const char* s, size_t len) {
     const char* end = s + len;
     while (s < end) {
+      if (!skip.empty()) {
+        // Code is full of '<', so nothing but the closing tag counts.
+        s = std::search(s, end, skip.begin(), skip.end(), [](char a, char b) { return lower(a) == b; });
+        if (s == end) return;
+        s = std::find(s, end, '>');
+        if (s < end) s++;
+        skip.clear();
+        continue;
+      }
       if (*s != '<') {
         const char* e = (const char*)memchr(s, '<', end - s);
         if (!e) e = end;
@@ -274,6 +325,69 @@ struct Builder {
       s = e + 1;
     }
   }
+
+  // MD4C hands over an inline tag one line at a time.
+  void inline_html(const char* s, size_t n) {
+    span.append(s, n);
+    auto ends = [&](const char* with) { size_t k = strlen(with); return span.size() >= k && !span.compare(span.size() - k, k, with); };
+    const char* stop = !span.compare(0, 4, "<!--") ? "-->" : !span.compare(0, 9, "<![CDATA[") ? "]]>" : !span.compare(0, 2, "<?") ? "?>" : ">";
+    if (!ends(stop)) return;
+    char quote = 0;
+    if (!stop[1]) for (char c : span) quote = quote ? (c == quote ? 0 : quote) : c == '"' || c == '\'' ? c : 0;
+    if (!quote) flush_span();
+  }
+
+  void flush_span() {
+    if (span.empty()) return;
+    std::string s;
+    s.swap(span);
+    raw_html(s.data(), s.size());
+  }
+
+  void end_text() {
+    flush_span();
+    skip.clear();
+    bold = italic = code = strike = 0;
+  }
+
+  // Code keeps its columns: a tab becomes the spaces up to the next stop, and is remembered for copying.
+  void code_text(const char* s, size_t n) {
+    const char* end = s + n;
+    bool given = s >= src && end <= src_end && s < end;
+    if (given && leaf >= 0 && d.nodes[leaf].kind == K_CODE && col && col == d.text.size() - line0) indent_tabs(s);
+    while (s < end) {
+      const char* e = s;
+      while (e < end && *e != '\t' && *e != '\r' && *e != '\n') col += !utf8_cont(*e++);
+      put(s, e - s);
+      if (e < end && *e == '\t') {
+        uint32_t w = 4 - col % 4, was = (uint32_t)d.text.size();
+        put("    ", w);
+        if (d.text.size() == was + w) d.tabs.push_back({was, w});
+        col += w;
+      } else if (e < end && *e == '\n') {
+        put("\n", 1);
+        line0 = (uint32_t)d.text.size();
+        col = 0;
+      }
+      s = e + 1;
+    }
+  }
+
+  // MD4C has turned the indentation before `s` into `col` spaces. Find the tabs it was made of.
+  void indent_tabs(const char* s) {
+    if (d.text.find_first_not_of(' ', line0) != std::string::npos) return;
+    const char* line = s;
+    while (line > src && line[-1] != '\n') line--;
+    uint32_t total = 0, at = 0;
+    auto step = [](uint32_t c, char ch) { return ch == '\t' ? 4 - c % 4 : utf8_cont(ch) ? 0u : 1u; };
+    for (const char* p = line; p < s; p++) total += step(total, *p);
+    if (total < col) return;
+    for (const char* p = line; p < s; p++) {
+      uint32_t w = step(at, *p);
+      if (*p == '\t' && at >= total - col) d.tabs.push_back({line0 + at - (total - col), w});
+      at += w;
+    }
+  }
 };
 
 std::string attr_text(const MD_ATTRIBUTE& a) {
@@ -287,6 +401,12 @@ std::string attr_text(const MD_ATTRIBUTE& a) {
     else b.put(s, n);
   }
   return b.d.text;
+}
+
+// A reference used a thousand times is one line in the file and a thousand copies here.
+std::string address(Builder& b, const MD_ATTRIBUTE& a) {
+  b.addresses += a.size;
+  return b.addresses > (16 << 20) ? "" : attr_text(a);
 }
 
 int enter_block(MD_BLOCKTYPE t, void* detail, void* u) {
@@ -314,6 +434,8 @@ int enter_block(MD_BLOCKTYPE t, void* detail, void* u) {
     case MD_BLOCK_TR: b.push(K_ROW); break;
     case MD_BLOCK_TH:
     case MD_BLOCK_TD: {
+      // One '|' makes a whole row of empty cells. Past this many, only cells with text are kept.
+      if (++b.cells > 500000) break;
       Node& n = b.open(K_CELL);
       MD_ALIGN a = ((MD_BLOCK_TD_DETAIL*)detail)->align;
       n.align = a == MD_ALIGN_CENTER ? A_CENTER : a == MD_ALIGN_RIGHT ? A_RIGHT : A_LEFT;
@@ -345,12 +467,12 @@ int leave_block(MD_BLOCKTYPE t, void*, void* u) {
       b.raw_html(b.html.data(), b.html.size());
       b.html_block = false;
       b.pre = false;
+      b.end_text();
       if (b.leaf >= 0) b.close();
-      b.bold = b.italic = b.code = b.strike = 0;
       break;
     case MD_BLOCK_H: case MD_BLOCK_P: case MD_BLOCK_TH: case MD_BLOCK_TD:
+      b.end_text();
       b.close();
-      b.bold = b.italic = b.code = b.strike = 0;
       b.link.clear();
       break;
     default: break;
@@ -366,12 +488,12 @@ int enter_span(MD_SPANTYPE t, void* detail, void* u) {
     case MD_SPAN_CODE: b.code++; break;
     case MD_SPAN_DEL: b.strike++; break;
     case MD_SPAN_A:
-      b.d.links.push_back(attr_text(((MD_SPAN_A_DETAIL*)detail)->href));
+      b.d.links.push_back(address(b, ((MD_SPAN_A_DETAIL*)detail)->href));
       b.link.push_back((int)b.d.links.size() - 1);
       break;
     case MD_SPAN_IMG:
       if (b.img_depth++ == 0) {
-        b.put_image({attr_text(((MD_SPAN_IMG_DETAIL*)detail)->src), ""});
+        b.put_image({address(b, ((MD_SPAN_IMG_DETAIL*)detail)->src), ""});
         b.img = (int)b.d.images.size() - 1;
       }
       break;
@@ -396,6 +518,7 @@ int leave_span(MD_SPANTYPE t, void*, void* u) {
 
 int on_text(MD_TEXTTYPE t, const MD_CHAR* s, MD_SIZE n, void* u) {
   Builder& b = *(Builder*)u;
+  if (t != MD_TEXT_HTML) b.flush_span();
   switch (t) {
     case MD_TEXT_NULLCHAR: b.put("\xEF\xBF\xBD", 3); break;
     case MD_TEXT_BR: b.put("\n", 1); break;
@@ -403,17 +526,9 @@ int on_text(MD_TEXTTYPE t, const MD_CHAR* s, MD_SIZE n, void* u) {
     case MD_TEXT_ENTITY: b.entity(s, n); break;
     case MD_TEXT_HTML:
       if (b.html_block) b.html.append(s, n);
-      else b.raw_html(s, n);
+      else b.inline_html(s, n);
       break;
-    case MD_TEXT_CODE:
-      for (const char *p = s, *end = s + n; p < end;) {
-        const char* e = p;
-        while (e < end && *e != '\t' && *e != '\r') e++;
-        b.put(p, e - p);
-        if (e < end && *e == '\t') b.put("    ", 4);
-        p = e + 1;
-      }
-      break;
+    case MD_TEXT_CODE: b.code_text(s, n); break;
     default: b.put(s, n);
   }
   return 0;
@@ -453,6 +568,8 @@ Doc parse(const std::string& src) {
 
   Builder b;
   b.d.text.reserve(md.size() + 16);
+  b.src = md.data();
+  b.src_end = md.data() + md.size();
   b.add(K_DOC);
   b.stack.push_back(0);
 

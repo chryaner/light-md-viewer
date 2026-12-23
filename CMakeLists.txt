@@ -24,7 +24,7 @@ target_link_libraries(tests PRIVATE core)
 
 if(WIN32)
   string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
-  target_compile_options(core PUBLIC /utf-8 /W3 /GR- /EHs-c- /D_HAS_EXCEPTIONS=0 /D_CRT_SECURE_NO_WARNINGS)
+  target_compile_options(core PUBLIC /utf-8 /W3 /guard:cf /GR- /EHs-c- /D_HAS_EXCEPTIONS=0 /D_CRT_SECURE_NO_WARNINGS)
   target_sources(light-md-viewer PRIVATE src/main_win.cpp src/gfx_win.cpp res/app.rc)
   target_sources(tests PRIVATE src/gfx_win.cpp)
   set(libs gdi32 user32 shell32 comdlg32 ole32 advapi32 dwmapi d2d1 dwrite windowscodecs delayimp)
@@ -32,9 +32,10 @@ if(WIN32)
   target_link_libraries(tests PRIVATE ${libs})
   string(REPLACE "." "," comma "${PROJECT_VERSION}")
   set_source_files_properties(res/app.rc PROPERTIES COMPILE_DEFINITIONS "VER_COMMA=${comma},0;VER_TEXT=\"${PROJECT_VERSION}\"")
-  # Loaded on first use. Opening a document needs none of them.
-  target_link_options(light-md-viewer PRIVATE /MANIFEST:NO /OPT:REF /OPT:ICF
-    /DELAYLOAD:shell32.dll /DELAYLOAD:comdlg32.dll /DELAYLOAD:ole32.dll /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll)
+  # Loaded on first use. Opening a document needs none of them but dwmapi, which is here because it is
+  # not a "known DLL": imported normally, it would be looked for beside the .exe first.
+  target_link_options(light-md-viewer PRIVATE /MANIFEST:NO /OPT:REF /OPT:ICF /guard:cf /DEPENDENTLOADFLAG:0x800
+    /DELAYLOAD:shell32.dll /DELAYLOAD:comdlg32.dll /DELAYLOAD:ole32.dll /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll /DELAYLOAD:dwmapi.dll)
 else()
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(UI REQUIRED IMPORTED_TARGET x11 cairo cairo-pdf cairo-xlib pangocairo)

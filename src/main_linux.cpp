@@ -175,12 +175,14 @@ void open_dialog(DialogKind kind, const std::string& suggested) {
   if (installed("zenity")) {
     a = {"zenity", "--file-selection"};
     if (kind == DLG_OPEN) { a.push_back("--file-filter=Markdown | *.md *.markdown *.txt"); a.push_back("--file-filter=All files | *"); }
-    else { a.push_back("--save"); a.push_back("--filename=" + suggested); }
+    else { a.push_back("--save"); a.push_back("--confirm-overwrite"); a.push_back("--filename=" + suggested); }
   } else if (installed("kdialog")) {
     if (kind == DLG_OPEN) a = {"kdialog", "--getopenfilename", ".", "*.md *.markdown *.txt"};
     else a = {"kdialog", "--getsavefilename", suggested, "*.pdf"};
   } else {
-    if (kind == DLG_PDF) { if (export_pdf(suggested)) message("Wrote " + suggested, false); }
+    struct stat st;
+    if (kind == DLG_PDF && lstat(suggested.c_str(), &st) == 0) message(suggested + " already exists.", true);
+    else if (kind == DLG_PDF) { if (export_pdf(suggested)) message("Wrote " + suggested, false); }
     else message("Install zenity or kdialog to choose files, or drop one on the window.", true);
     return;
   }
@@ -399,7 +401,7 @@ static void on_selection_request(XSelectionRequestEvent& r) {
     Atom list[] = {A_TARGETS, A_UTF8, XA_STRING};
     XChangeProperty(dpy, r.requestor, prop, XA_ATOM, 32, PropModeReplace, (unsigned char*)list, 3);
     n.property = prop;
-  } else if (r.target == A_UTF8 || r.target == XA_STRING) {
+  } else if ((r.target == A_UTF8 || r.target == XA_STRING) && clip.size() / 4 + 64 < (size_t)std::max(XMaxRequestSize(dpy), XExtendedMaxRequestSize(dpy))) {
     XChangeProperty(dpy, r.requestor, prop, r.target, 8, PropModeReplace, (const unsigned char*)clip.data(), (int)clip.size());
     n.property = prop;
   }
@@ -465,6 +467,7 @@ static void present() {
 int main(int argc, char** argv) {
   double t0 = now_ms();
   setlocale(LC_ALL, "");
+  if (!strcmp(setlocale(LC_CTYPE, nullptr), "C")) setlocale(LC_CTYPE, "C.UTF-8");  // or only ASCII has upper case
   signal(SIGCHLD, SIG_IGN);  // nothing here waits for the programs it starts
   signal(SIGPIPE, SIG_IGN);
   std::string file, pdf;
@@ -475,6 +478,9 @@ int main(int argc, char** argv) {
   }
   dpy = XOpenDisplay(nullptr);
   if (!dpy) { fprintf(stderr, "light-md-viewer: cannot open the X display\n"); return 1; }
+
+  // The default handler exits, and a program that closes its window while pasting from here is enough.
+  XSetErrorHandler([](Display*, XErrorEvent*) { return 0; });
 
   std::string saved;
   host::read_file(host::settings_path(), saved);
@@ -590,7 +596,7 @@ int main(int argc, char** argv) {
     }
     if (reload_at && reload_at <= now) { reload_at = 0; app.file_changed(); }
     if (reload_at) next = std::min(next, reload_at);
-    if (dirty || XPending(dpy)) continue;
+    if ((exposed && dirty) || XPending(dpy)) continue;
 
     pollfd fds[] = {{ConnectionNumber(dpy), POLLIN, 0}, {notify_fd, POLLIN, 0}, {dialog.fd, POLLIN, 0}, {scheme.fd, POLLIN, 0}};
     poll(fds, 4, next > 1e17 ? -1 : std::max(0, (int)(next - now) + 1));

@@ -1,13 +1,24 @@
 #include "util.h"
 
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <cwctype>
+#endif
 
 uint32_t fold_char(uint32_t c) {
   if (c < 0x80) return c >= 'A' && c <= 'Z' ? c + 32 : c;
   if ((c >= 0xC0 && c <= 0xDE && c != 0xD7) || (c >= 0x391 && c <= 0x3A9) || (c >= 0x410 && c <= 0x42F)) return c + 32;
   if (c >= 0x400 && c <= 0x40F) return c + 80;
-  if (c > 0xFFFF) return c;
+  if (c > 0xFFFF || (c >= 0x2E80 && c < 0xA640)) return c;
+#ifdef _WIN32
+  // towlower() knows only ASCII unless the program changes its locale.
+  return (uint32_t)(uintptr_t)CharLowerW((LPWSTR)(uintptr_t)c);
+#else
   return (uint32_t)std::towlower((wint_t)c);
+#endif
 }
 
 // Folding must not move anything, because match offsets index the original text. A character whose
@@ -117,6 +128,11 @@ std::string resolve_local(const std::string& dir, const std::string& ref) {
 #endif
 }
 
+static bool is_mark(uint32_t c) {
+  return (c >= 0x300 && c < 0x370) || (c >= 0x1AB0 && c < 0x1B00) || (c >= 0x1DC0 && c < 0x1E00) || (c >= 0x200B && c < 0x2010) ||
+         (c >= 0x20D0 && c < 0x2100) || (c >= 0xFE00 && c < 0xFE30);
+}
+
 // Everything after this can assume valid UTF-8. Bytes that are not become the Latin-1 characters
 // they most likely were, and UTF-16, which PowerShell writes, is converted.
 std::string to_utf8(const std::string& s) {
@@ -138,15 +154,20 @@ std::string to_utf8(const std::string& s) {
   out.reserve(n);
   const char *p = s.data(), *end = p + n;
   if (n >= 3 && !s.compare(0, 3, "\xEF\xBB\xBF")) p += 3;
+  int marks = 0;
   while (p < end) {
     const char* q = p;
     while (q < end && !(*q & 0x80)) q++;
+    if (q > p) marks = 0;
     out.append(p, q);
     if (q == end) break;
     p = q;
     uint32_t c = utf8_next(q, end);
     std::string back;
     utf8_put(back, c);
+    // Thousands of accents on one letter take the system's text drawing seconds.
+    marks = is_mark(c) ? marks + 1 : 0;
+    if (marks > 64) { p = q; continue; }
     if (back.size() == (size_t)(q - p) && !back.compare(0, back.size(), p, q - p)) { out += back; p = q; }
     else utf8_put(out, (unsigned char)*p++);
   }

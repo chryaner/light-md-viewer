@@ -13,7 +13,9 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: cmake -S . -B out -A x64
       - run: cmake --build out --config Release --target light-md-viewer tests
       - run: out/Release/tests.exe
@@ -38,7 +40,9 @@ jobs:
   linux:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y libx11-dev libcairo2-dev libpango1.0-dev xvfb
       - run: cmake -S . -B out && cmake --build out --target light-md-viewer tests -j
       - run: out/tests
@@ -48,13 +52,10 @@ jobs:
       - name: Fuzz with sanitizers
         run: tests/fuzz.sh 500
 
-  # third_party/md4c is a copy. This proves it is still the release it says it is.
   vendored:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: |
-          curl -fsSL https://github.com/mity/md4c/archive/refs/tags/release-0.5.2.tar.gz | tar xz -C "$RUNNER_TEMP"
-          for f in md4c.c md4c.h entity.c entity.h; do
-            diff --strip-trailing-cr "$RUNNER_TEMP/md4c-release-0.5.2/src/$f" "third_party/md4c/$f"
-          done
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: sh scripts/check-md4c.sh

@@ -386,6 +386,23 @@ struct Picture {
 IWICImagingFactory* wic = nullptr;
 }
 
+// Cameras store the picture as the sensor saw it, and which way up it goes in the metadata.
+static WICBitmapTransformOptions orientation(IWICBitmapFrameDecode* frame) {
+  static const int turns[] = {0, WICBitmapTransformFlipHorizontal, WICBitmapTransformRotate180, WICBitmapTransformFlipVertical,
+                              WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal, WICBitmapTransformRotate90,
+                              WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal, WICBitmapTransformRotate270};
+  IWICMetadataQueryReader* meta = nullptr;
+  if (FAILED(frame->GetMetadataQueryReader(&meta))) return WICBitmapTransformRotate0;
+  int n = 1;
+  for (const wchar_t* key : {L"/app1/ifd/{ushort=274}", L"/ifd/{ushort=274}"}) {
+    PROPVARIANT v = {};
+    if (SUCCEEDED(meta->GetMetadataByName(key, &v)) && v.vt == VT_UI2) n = v.uiVal;
+    PropVariantClear(&v);
+  }
+  meta->Release();
+  return (WICBitmapTransformOptions)(n >= 1 && n <= 8 ? turns[n - 1] : 0);
+}
+
 bool image_load(const std::string& path, Image& out) {
   if (!wic) {
     (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -394,18 +411,42 @@ bool image_load(const std::string& path, Image& out) {
   IWICBitmapDecoder* dec = nullptr;
   IWICBitmapFrameDecode* frame = nullptr;
   IWICFormatConverter* conv = nullptr;
+  IWICBitmapScaler* shrunk = nullptr;
   IWICBitmap* bmp = nullptr;
   UINT w = 0, h = 0;
-  bool ok = SUCCEEDED(wic->CreateDecoderFromFilename(wide(path).c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) &&
+  // Opened here to be sure it is a file: "COM1.png" is a serial port on older versions of Windows.
+  HANDLE f = CreateFileW(wide(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  bool ok = GetFileType(f) == FILE_TYPE_DISK && SUCCEEDED(wic->CreateDecoderFromFileHandle((ULONG_PTR)f, nullptr, WICDecodeMetadataCacheOnDemand, &dec)) &&
             SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(frame->GetSize(&w, &h)) && w && h && (uint64_t)w * h <= 100000000 &&
             SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
             SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
-            SUCCEEDED(wic->CreateBitmapFromSource(conv, WICBitmapCacheOnLoad, &bmp));
+            SUCCEEDED(wic->CreateBitmapScaler(&shrunk));
+  if (ok) {
+    UINT side = std::max<UINT>(IMAGE_SIDE, std::min(w, h));
+    ok = SUCCEEDED(shrunk->Initialize(conv, (UINT)((uint64_t)w * IMAGE_SIDE / side), (UINT)((uint64_t)h * IMAGE_SIDE / side), WICBitmapInterpolationModeFant)) &&
+         SUCCEEDED(wic->CreateBitmapFromSource(side > IMAGE_SIDE ? (IWICBitmapSource*)shrunk : conv, WICBitmapCacheOnLoad, &bmp));
+  }
+  auto turn = ok ? orientation(frame) : WICBitmapTransformRotate0;
+  if (shrunk) shrunk->Release();
   if (conv) conv->Release();
   if (frame) frame->Release();
   if (dec) dec->Release();
+  CloseHandle(f);
   if (!ok) return false;
-  out = {(int)w, (int)h, new Picture{bmp}};
+  IWICBitmapFlipRotator* rot = nullptr;
+  IWICBitmap* upright = nullptr;
+  if (turn && SUCCEEDED(wic->CreateBitmapFlipRotator(&rot))) {
+    if (SUCCEEDED(rot->Initialize(bmp, turn)) && SUCCEEDED(wic->CreateBitmapFromSource(rot, WICBitmapCacheOnLoad, &upright))) {
+      bmp->Release();
+      bmp = upright;
+      if (turn & WICBitmapTransformRotate90) std::swap(w, h);
+    }
+    rot->Release();
+  }
+  UINT bw = 0, bh = 0;
+  bmp->GetSize(&bw, &bh);
+  out = {(int)w, (int)h, (int64_t)bw * bh, new Picture{bmp}};
   return true;
 }
 

@@ -51,6 +51,7 @@ struct Settings {
   void load(const std::string& data);
   std::string save() const;
   void add_recent(const std::string& path);
+  void drop_recent(const std::string& path);
   void add_place(const std::string& path, int offset);
   int place(const std::string& path) const;
 };
@@ -95,7 +96,7 @@ struct App {
 
   int scroll_y() const { return scroll; }
   std::string find_status() const;
-  std::string selected_text() const;
+  std::string selected_text(bool tabs = true) const;
 
  private:
   struct Rect { int x, y, w, h; bool has(int px, int py) const { return px >= x && py >= y && px < x + w && py < y + h; } };
@@ -120,6 +121,9 @@ struct App {
   void place_buttons();
   void open_menu();
   void close_menu();
+  void move_menu(int d);
+  void load_image(const std::string& file, Image& out);
+  int outline_row(int y) const;
   void open_find();
   void close_find();
   void update_find(bool from_start);
@@ -157,11 +161,12 @@ struct App {
   int drag_from = 0, drag_base = 0, drag_box = -1;
   int down_link = -1;
   int mx = -1, my = -1, hover_code = -1, hover_item = -1, copied = -1;
-  int outline_scroll = 0;
+  int outline_scroll = 0, outline_active = -1;
   std::string toast;
   size_t next_image = 0;
   std::string data_seen;
-  std::vector<std::string> opened;
+  Settings loaded;
+  std::vector<std::string> opened, gone;
   bool cleared = false;
   std::vector<std::pair<std::string, int>> back, forward;
 

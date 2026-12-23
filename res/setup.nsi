@@ -16,6 +16,7 @@ InstallDirRegKey HKCU "${UNINST}" "InstallLocation"
 SetCompressor /SOLID lzma
 ManifestDPIAware true
 BrandingText " "
+AutoCloseWindow true
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey ProductName "${NAME}"
 VIAddVersionKey FileDescription "${NAME} setup"
@@ -25,9 +26,7 @@ VIAddVersionKey LegalCopyright "chryaner, MIT licence"
 
 !define MUI_ICON "..\build\icon.ico"
 !define MUI_UNICON "..\build\icon.ico"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\light-md-viewer.exe"
 !insertmacro MUI_PAGE_INSTFILES
-!insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE English
@@ -60,9 +59,14 @@ Section
     DetailPrint "Removing version 0.1"
     ; It deletes the whole settings folder, which this version shares.
     CopyFiles /SILENT "$APPDATA\light-md-viewer\settings.txt" "$PLUGINSDIR\settings.txt"
-    ExecWait '"$1\Uninstall ${NAME}.exe" /currentuser /S _?=$1'
-    Delete "$1\Uninstall ${NAME}.exe"
-    RMDir "$1"
+    ExecWait '"$1\Uninstall ${NAME}.exe" /currentuser /S _?=$1' $2
+    ${If} $2 == 0
+    ${AndIfNot} ${FileExists} "$1\${NAME}.exe"
+      Delete "$1\Uninstall ${NAME}.exe"
+      RMDir "$1"
+    ${Else}
+      MessageBox MB_ICONEXCLAMATION "Version 0.1 could not be removed. Uninstall it from Windows Settings." /SD IDOK
+    ${EndIf}
     ${If} ${FileExists} "$PLUGINSDIR\settings.txt"
       CreateDirectory "$APPDATA\light-md-viewer"
       CopyFiles /SILENT "$PLUGINSDIR\settings.txt" "$APPDATA\light-md-viewer\settings.txt"
@@ -95,6 +99,12 @@ Section
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${UNINST}" "EstimatedSize" $0
 SectionEnd
+
+Function .onInstSuccess
+  ${IfNot} ${Silent}
+    Exec '"$INSTDIR\light-md-viewer.exe"'
+  ${EndIf}
+FunctionEnd
 
 Section Uninstall
   !insertmacro WAIT_CLOSED
