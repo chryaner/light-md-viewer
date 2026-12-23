@@ -41,7 +41,11 @@ jobs:
       - run: cmake -S . -B out -A x64
       - run: cmake --build out --config Release --target light-md-viewer tests
       - run: out/Release/tests.exe
-      - run: Copy-Item out/Release/light-md-viewer.exe "dist/light-md-viewer-$($env:GITHUB_REF_NAME.TrimStart('v'))-windows-x64.exe"
+      - run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $exe = "$PWD/dist/light-md-viewer-$version-windows-x64.exe"
+          Copy-Item out/Release/light-md-viewer.exe $exe
+          scripts/setup.ps1 -Version $version -Exe $exe -Out "$PWD/dist/light-md-viewer-$version-windows-x64-setup.exe"
 
       # A detection stops the release, and so does a scan that did not run.
       - run: scripts/scan.ps1 -Dir dist -RequireScan

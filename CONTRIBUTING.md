@@ -11,6 +11,12 @@ cmake -S . -B out -A x64
 cmake --build out --config Release --target light-md-viewer tests
 ```
 
+The installer needs [NSIS](https://nsis.sourceforge.io) 3:
+
+```
+makensis /DVERSION=0.2.0 /DEXE=C:\full\path\light-md-viewer.exe /DOUT=C:\full\path\setup.exe res/setup.nsi
+```
+
 Linux needs a compiler, CMake and three development packages:
 
 ```

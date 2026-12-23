@@ -120,20 +120,23 @@ static bool make_dirs(const std::string& dir) {
 static void draw_icon(cairo_t* cr, int size) {
   double k = size / 256.0;
   cairo_scale(cr, k, k);
-  auto bar = [&](double x, double y, double w, double h, double r) {
-    cairo_new_path(cr);
-    cairo_arc(cr, x + w - r, y + r, r, -PI / 2, 0);
-    cairo_arc(cr, x + w - r, y + h - r, r, 0, PI / 2);
-    cairo_arc(cr, x + r, y + h - r, r, PI / 2, PI);
-    cairo_arc(cr, x + r, y + r, r, PI, 1.5 * PI);
-    cairo_fill(cr);
-  };
+  const double r = 46, lo = 18 + r, hi = 238 - r;
+  cairo_new_path(cr);
+  cairo_arc(cr, hi, lo, r, -PI / 2, 0);
+  cairo_arc(cr, hi, hi, r, 0, PI / 2);
+  cairo_arc(cr, lo, hi, r, PI / 2, PI);
+  cairo_arc(cr, lo, lo, r, PI, 1.5 * PI);
   cairo_set_source_rgb(cr, 0.035, 0.36, 0.76);
-  bar(18, 18, 220, 220, 46);
+  cairo_fill(cr);
+
+  // Same outlines as build/icon.svg.
+  static const double letter[][2] = {{44, 178}, {44, 78}, {70, 78}, {98, 114}, {126, 78}, {152, 78}, {152, 178}, {126, 178}, {126, 120}, {98, 155}, {70, 120}, {70, 178}};
+  static const double arrow[][2] = {{196, 78}, {196, 134}, {220, 134}, {185, 178}, {150, 134}, {174, 134}, {174, 78}};
   cairo_set_source_rgb(cr, 1, 1, 1);
-  bar(54, 66, 100, 34, 17);
-  bar(54, 118, 148, 30, 15);
-  bar(54, 166, 148, 30, 15);
+  for (auto& p : letter) cairo_line_to(cr, p[0], p[1]);
+  cairo_fill(cr);
+  for (auto& p : arrow) cairo_line_to(cr, p[0], p[1]);
+  cairo_fill(cr);
 }
 
 namespace host {

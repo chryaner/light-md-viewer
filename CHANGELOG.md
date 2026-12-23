@@ -19,13 +19,13 @@ Rewritten in C++. The viewer no longer contains a browser.
 
 ### Changed
 
-- Starts in about 0.03 s instead of 0.24 s, uses about 9 MB of memory, and the download is one
-  0.5 MB file instead of 95 MB.
-- There is no installer. The `.exe` is the program, and the menu adds it to "Open with". Uninstall an
-  earlier version from Windows Settings.
+- Starts in about 0.03 s instead of 0.24 s, uses about 9 MB of memory, and the download is 0.3 MB
+  for the installer or 0.5 MB for the program alone, instead of 95 MB.
+- The installer removes version 0.1 and adds the viewer to "Open with".
 - The menu bar is now the "..." button in the toolbar. `F10` opens it.
 - Each file opens in its own window.
 - Settings moved to `settings.txt`. Settings from earlier versions are not carried over.
+- The icon is the M and arrow again.
 
 ### Removed
 

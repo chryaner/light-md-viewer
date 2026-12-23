@@ -24,6 +24,16 @@ jobs:
           $p = Start-Process out/Release/light-md-viewer.exe 'README.md --smoke' -PassThru -Wait -RedirectStandardOutput smoke.txt
           Get-Content smoke.txt
           if ($p.ExitCode -ne 0 -or -not (Select-String ready smoke.txt)) { exit 1 }
+      - name: Install, uninstall
+        timeout-minutes: 3
+        run: |
+          scripts/setup.ps1 -Version 0.0.0 -Exe "$PWD/out/Release/light-md-viewer.exe" -Out "$PWD/setup.exe"
+          $dir = "$env:LOCALAPPDATA\Programs\Light MD Viewer"
+          $key = 'HKCU:\Software\Classes\LightMDViewer.md'
+          $p = Start-Process ./setup.exe /S -PassThru -Wait
+          if ($p.ExitCode -ne 0 -or -not (Test-Path "$dir\light-md-viewer.exe") -or -not (Test-Path $key)) { throw 'install' }
+          Start-Process "$dir\uninstall.exe" "/S _?=$dir" -Wait
+          if ((Test-Path "$dir\light-md-viewer.exe") -or (Test-Path $key)) { throw 'uninstall' }
 
   linux:
     runs-on: ubuntu-22.04

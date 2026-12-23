@@ -7,7 +7,7 @@ A read-only Markdown viewer for Windows and Linux.
 ## Features
 
 - **Opens instantly.** The document is on screen about 0.03 s after you double-click it.
-- **Tiny.** One 0.5 MB file and about 9 MB of memory. No installer, no runtime, no browser inside.
+- **Tiny.** One 0.5 MB program and about 9 MB of memory. No runtime, no browser inside.
 - **Search** with `Ctrl+F`: live match count, `Enter` and `Shift+Enter` to step through.
 - **Reading width** from the toolbar: Narrow, Default, Wide or Full.
 - **Reloads as you write.** Leave it open beside your editor and every save appears in place.
@@ -23,8 +23,12 @@ That is [`sample.md`](sample.md) from this repository.
 
 ## Install
 
-Download it from the [Releases page](https://github.com/chryaner/light-md-viewer/releases) and run
-it. To open `.md` files with it, choose **Add to "Open with"** from the `...` menu.
+From the [Releases page](https://github.com/chryaner/light-md-viewer/releases):
+
+- **Windows:** `...-windows-x64-setup.exe` installs for your user, without administrator rights, and
+  adds the viewer to "Open with" for `.md` files. `...-windows-x64.exe` is the program alone, to run
+  from anywhere.
+- **Linux:** unpack the `.tar.gz` and run it. **Add to "Open with"** is in the `...` menu.
 
 The Linux build needs X11 or XWayland, Cairo and Pango, which desktop distributions already have.
 

@@ -377,6 +377,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
   std::string file, pdf;
   for (int i = 1; i < __argc; i++) {
     if (!lstrcmpW(__wargv[i], L"--smoke")) smoke = true;
+    else if (!lstrcmpW(__wargv[i], L"--register") || !lstrcmpW(__wargv[i], L"--unregister")) {
+      std::string msg;
+      return host::register_types(__wargv[i][2] == L'r', msg) ? 0 : 1;
+    }
     else if (!lstrcmpW(__wargv[i], L"--pdf") && i + 1 < __argc) pdf = narrow(__wargv[++i]);
     else if (file.empty()) file = narrow(__wargv[i]);
   }
