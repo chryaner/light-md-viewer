@@ -6,7 +6,7 @@ A read-only Markdown viewer for Windows and Linux.
 
 ## Features
 
-- **Opens instantly.** The document is on screen about 0.03 s after you double-click it.
+- **Opens instantly.** On Windows the document is on screen about 0.03 s after you double-click it, on Linux in about 0.1 s.
 - **Tiny.** One 0.5 MB program and about 9 MB of memory. No runtime, no browser inside.
 - **Search** with `Ctrl+F`: live match count, `Enter` and `Shift+Enter` to step through.
 - **Reading width** from the toolbar: Narrow, Default, Wide or Full.
