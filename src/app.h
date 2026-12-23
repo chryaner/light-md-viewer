@@ -12,7 +12,7 @@ enum Key { KEY_NONE, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_PGUP, KEY_PGDN, 
            KEY_BACKSPACE, KEY_DELETE, KEY_F5, KEY_MENU };
 enum Mod { WITH_CTRL = 1, WITH_SHIFT = 2, WITH_ALT = 4 };
 enum PointerKind { CUR_ARROW, CUR_TEXT, CUR_HAND };
-enum TimerId { TIMER_IMAGES = 1, TIMER_TOAST, TIMER_COPIED, TIMER_COUNT };
+enum TimerId { TIMER_IMAGES = 1, TIMER_TOAST, TIMER_COPIED, TIMER_FILE, TIMER_COUNT };
 enum DialogKind { DLG_OPEN, DLG_PDF };
 
 namespace host {
@@ -24,7 +24,8 @@ void open_dialog(DialogKind kind, const std::string& suggested);  // answers thr
 void open_url(const std::string& url);
 void set_clipboard(const std::string& utf8);
 std::string get_clipboard();
-void watch(const std::string& path);                              // answers through App::file_changed
+bool watch(const std::string& path);           // sets TIMER_FILE on a change. False if changes may go unreported
+uint64_t file_stamp(const std::string& path);  // differs once the file has changed, 0 if it is not there
 bool system_dark();
 void theme_changed(bool dark);
 void message(const std::string& text, bool error);
@@ -83,7 +84,7 @@ struct App {
   void mouse_leave();
   void wheel(int x, int y, float dx, float dy, int mods);
   void timer(TimerId id);
-  void file_changed();
+  void check_file();
   void dialog_result(DialogKind kind, const std::string& path);
   void system_theme_changed();
   void navigate(int dir);
@@ -95,6 +96,7 @@ struct App {
   void paint_page(Canvas& c, int page);
 
   int scroll_y() const { return scroll; }
+  const std::string& toast_text() const { return toast; }
   std::string find_status() const;
   std::string selected_text(bool tabs = true) const;
 
@@ -111,6 +113,7 @@ struct App {
   int max_scroll() const;
   void relayout(bool keep_place);
   void rebuild(const std::string& data, bool same);
+  void read_again();
   void set_scroll(int y);
   uint32_t top_offset() const;
   int y_of(uint32_t off) const;
@@ -129,7 +132,7 @@ struct App {
   void update_find(bool from_start);
   void step_find(int dir);
   void show_match();
-  void show_toast(const std::string& s);
+  void show_toast(const std::string& s, int ms = 800);
   void follow(const std::string& href);
   void copy_code(int node);
   int hit_frag(int x, int y, uint32_t& off, bool exact) const;
@@ -165,6 +168,8 @@ struct App {
   std::string toast;
   size_t next_image = 0;
   std::string data_seen;
+  uint64_t stamp = 0;
+  bool polling = false, retry = false, emptied = false;
   Settings loaded;
   std::vector<std::string> opened, gone;
   bool cleared = false;

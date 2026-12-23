@@ -5,6 +5,7 @@
 #include <spawn.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -39,7 +40,7 @@ static Window win;
 static cairo_surface_t* target;
 static int W = 900, H = 800;
 static bool dirty = true, running = true, smoke = false;
-static double due[TIMER_COUNT], reload_at = 0;
+static double due[TIMER_COUNT];
 static int notify_fd = -1, notify_wd = -1;
 static std::string watched, clip;
 static Atom A_DELETE, A_CLIPBOARD, A_UTF8, A_TARGETS, A_URI, A_SELECTION;
@@ -217,13 +218,34 @@ std::string get_clipboard() {
   return "";
 }
 
-void watch(const std::string& path) {
+static void check_soon() {
+  double at = now_ms() + 60;
+  if (!due[TIMER_FILE] || due[TIMER_FILE] > at) due[TIMER_FILE] = at;
+}
+
+bool watch(const std::string& path) {
   if (notify_fd < 0) notify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-  if (notify_fd < 0) return;
+  if (notify_fd < 0) return false;
   if (notify_wd >= 0) inotify_rm_watch(notify_fd, notify_wd);
   // The folder rather than the file: editors that save by renaming replace the file being watched.
-  notify_wd = inotify_add_watch(notify_fd, dir_name(path).c_str(), IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM | IN_CREATE | IN_DELETE | IN_MODIFY);
+  notify_wd = inotify_add_watch(notify_fd, dir_name(path).c_str(), IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM | IN_CREATE | IN_DELETE | IN_MODIFY | IN_MOVE_SELF);
   watched = base_name(path);
+  // A link can point into another folder, and network folders do not report what others write.
+  struct stat st;
+  struct statfs fs;
+  if (notify_wd < 0 || lstat(path.c_str(), &st) || S_ISLNK(st.st_mode) || statfs(path.c_str(), &fs)) return false;
+  for (unsigned remote : {0x6969u /* NFS */, 0xFF534D42u /* CIFS */, 0xFE534D42u /* SMB2 */, 0x65735546u /* FUSE */, 0x01021997u /* 9P */})
+    if ((unsigned)fs.f_type == remote) return false;
+  return true;
+}
+
+uint64_t file_stamp(const std::string& path) {
+  struct stat st;
+  if (stat(path.c_str(), &st)) return 0;
+  uint64_t h = 1;
+  for (uint64_t v : {(uint64_t)st.st_mtim.tv_sec, (uint64_t)st.st_mtim.tv_nsec, (uint64_t)st.st_ctim.tv_sec, (uint64_t)st.st_ctim.tv_nsec,
+                     (uint64_t)st.st_ino, (uint64_t)st.st_size}) h = (h ^ v) * 0x100000001B3;
+  return h | 1;
 }
 
 bool read_file(const std::string& path, std::string& out) {
@@ -500,7 +522,7 @@ int main(int argc, char** argv) {
   XSetWindowAttributes at = {};
   at.background_pixel = theme_for(app.dark).bg;
   at.bit_gravity = NorthWestGravity;
-  at.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | LeaveWindowMask | StructureNotifyMask;
+  at.event_mask = ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | LeaveWindowMask | StructureNotifyMask | FocusChangeMask;
   win = XCreateWindow(dpy, DefaultRootWindow(dpy), 0, 0, W, H, 0, CopyFromParent, InputOutput, CopyFromParent,
                       CWBackPixel | CWBitGravity | CWEventMask, &at);
 
@@ -543,7 +565,7 @@ int main(int argc, char** argv) {
 
   XIM im = nullptr;
   XIC ic = nullptr;
-  bool exposed = false, settled = false;
+  bool exposed = false, settled = false, left = false;
   while (running) {
     while (XPending(dpy)) {
       XEvent e;
@@ -562,6 +584,8 @@ int main(int argc, char** argv) {
         case KeyPress: on_key(e.xkey, ic); break;
         case ButtonPress: on_button(e.xbutton); break;
         case ButtonRelease: if (e.xbutton.button == 1) app.mouse_up(e.xbutton.x, e.xbutton.y); break;
+        case FocusOut: left = true; break;
+        case FocusIn: if (left) host::check_soon(); break;
         case MotionNotify:
           while (XCheckTypedWindowEvent(dpy, win, MotionNotify, &e)) {}
           app.mouse_move(e.xmotion.x, e.xmotion.y);
@@ -594,8 +618,6 @@ int main(int argc, char** argv) {
       if (due[i] && due[i] <= now) { due[i] = 0; app.timer((TimerId)i); }
       if (due[i]) next = std::min(next, due[i]);
     }
-    if (reload_at && reload_at <= now) { reload_at = 0; app.file_changed(); }
-    if (reload_at) next = std::min(next, reload_at);
     if ((exposed && dirty) || XPending(dpy)) continue;
 
     pollfd fds[] = {{ConnectionNumber(dpy), POLLIN, 0}, {notify_fd, POLLIN, 0}, {dialog.fd, POLLIN, 0}, {scheme.fd, POLLIN, 0}};
@@ -605,7 +627,7 @@ int main(int argc, char** argv) {
       alignas(inotify_event) char buf[8192];
       for (ssize_t n; (n = read(notify_fd, buf, sizeof buf)) > 0;)
         for (char* p = buf; p < buf + n; p += sizeof(inotify_event) + ((inotify_event*)p)->len)
-          if (((inotify_event*)p)->len && watched == ((inotify_event*)p)->name) reload_at = now_ms() + 60;
+          if (!((inotify_event*)p)->len || watched == ((inotify_event*)p)->name) host::check_soon();
     }
     if (fds[2].revents && dialog.pump()) app.dialog_result(dialog_kind, dialog.text);
     if (fds[3].revents && scheme.pump() && !scheme.text.empty()) {

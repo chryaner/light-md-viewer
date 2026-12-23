@@ -18,13 +18,9 @@ static WinCanvas screen;
 static HWND win;
 static HANDLE changes = INVALID_HANDLE_VALUE;
 static bool dirty = true, smoke = false, shown = false;
-constexpr UINT_PTR TIMER_WATCH = 100, TIMER_ANIMATE = 101;
+constexpr UINT_PTR TIMER_ANIMATE = 100;
 
 static float dpi_scale() { return GetDpiForWindow(win) / 96.0f; }
-
-static bool attributes(const std::string& path, WIN32_FILE_ATTRIBUTE_DATA& a) {
-  return GetFileAttributesExW(wide(path).c_str(), GetFileExInfoStandard, &a) != 0;
-}
 
 static void error_box(const std::string& s, bool error) {
   MessageBoxW(win, wide(s).c_str(), L"Light MD Viewer", MB_OK | (error ? MB_ICONWARNING : MB_ICONINFORMATION));
@@ -108,10 +104,22 @@ std::string get_clipboard() {
   return out;
 }
 
-void watch(const std::string& path) {
+bool watch(const std::string& path) {
   if (changes != INVALID_HANDLE_VALUE) FindCloseChangeNotification(changes);
   changes = FindFirstChangeNotificationW(wide(dir_name(path)).c_str(), FALSE,
                                          FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE);
+  // WSL and some servers never report a change.
+  std::wstring root = wide(path.substr(0, 3));
+  return changes != INVALID_HANDLE_VALUE && root.compare(0, 2, L"\\\\") && GetDriveTypeW(root.c_str()) != DRIVE_REMOTE;
+}
+
+uint64_t file_stamp(const std::string& path) {
+  WIN32_FILE_ATTRIBUTE_DATA a;
+  if (!GetFileAttributesExW(wide(path).c_str(), GetFileExInfoStandard, &a)) return 0;
+  uint64_t h = 1;
+  for (DWORD v : {a.ftLastWriteTime.dwLowDateTime, a.ftLastWriteTime.dwHighDateTime, a.ftCreationTime.dwLowDateTime,
+                  a.ftCreationTime.dwHighDateTime, a.nFileSizeLow, a.nFileSizeHigh}) h = (h ^ v) * 0x100000001B3;
+  return h | 1;
 }
 
 bool system_dark() {
@@ -282,11 +290,14 @@ static double since_start() {
   return (t(now) - t(made)) / 10000;
 }
 
+static bool checking = false;  // TIMER_FILE is due shortly
+
 static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   static int clicks = 0;
   static DWORD last = 0;
   static POINT at;
   static wchar_t high = 0;
+  static bool left = false;
   switch (msg) {
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
@@ -353,10 +364,14 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (s[0] >= 32 && s[0] != 127) app.text(narrow(s));
       return 0;
     }
+    case WM_ACTIVATE:
+      if (LOWORD(wp) == WA_INACTIVE) left = true;
+      else if (left) SetTimer(h, TIMER_FILE, 1, nullptr);
+      break;
     case WM_TIMER:
       KillTimer(h, wp);
+      if (wp == TIMER_FILE) checking = false;
       if (wp == TIMER_ANIMATE) { BOOL off = FALSE; DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off, sizeof off); }
-      else if (wp == TIMER_WATCH) app.file_changed();
       else app.timer((TimerId)wp);
       return 0;
     case WM_DROPFILES: {
@@ -443,13 +458,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     if (MsgWaitForMultipleObjects(watching, &changes, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 && watching) {
       // Something in the folder changed. Look again shortly, once an editor has finished saving.
       if (!FindNextChangeNotification(changes)) { FindCloseChangeNotification(changes); changes = INVALID_HANDLE_VALUE; }
-      static WIN32_FILE_ATTRIBUTE_DATA seen;
-      static std::string whose;
-      WIN32_FILE_ATTRIBUTE_DATA a = {};
-      attributes(app.path, a);
-      if (whose != app.path || memcmp(&a, &seen, sizeof a)) SetTimer(win, TIMER_WATCH, 60, nullptr);
-      seen = a;
-      whose = app.path;
+      if (!checking) SetTimer(win, TIMER_FILE, 60, nullptr);
+      checking = true;
     }
   }
 }

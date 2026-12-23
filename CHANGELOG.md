@@ -15,6 +15,7 @@ Rewritten in C++. The viewer no longer contains a browser.
 - Selecting text across the document, with double-click for a word and triple-click for a paragraph.
 - Back and forward through linked documents: `Alt+Left`, `Alt+Right`, or the side mouse buttons.
 - `--pdf out.pdf` on the command line.
+- A short "Updated" note when the open file changes, which says if the change is above or below.
 - Files in UTF-16 and Latin-1 are read correctly.
 
 ### Changed
@@ -26,6 +27,8 @@ Rewritten in C++. The viewer no longer contains a browser.
 - Each file opens in its own window.
 - Settings moved to `settings.txt`. Settings from earlier versions are not carried over.
 - The icon is the M and arrow again.
+- Reloading keeps the text you are reading in place when lines are added above it. It also works for
+  files in WSL, on network drives, behind links, and while another program holds the file.
 
 ### Removed
 

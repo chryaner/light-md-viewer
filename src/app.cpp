@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -61,6 +62,7 @@ void App::start(const std::string& s) {
 bool App::open(const std::string& file, bool remember) {
   std::string full = host::full_path(file), data;
   if (!is_viewable(full)) { host::message("Only .md, .markdown and .txt files can be opened.", true); return false; }
+  uint64_t now = host::file_stamp(full);
   if (!host::read_file(full, data)) {
     settings.drop_recent(full);
     opened.erase(std::remove(opened.begin(), opened.end(), full), opened.end());
@@ -79,13 +81,19 @@ bool App::open(const std::string& file, bool remember) {
   opened.push_back(full);
   rebuild(data, same);
   host::set_title(base_name(full) + " \xE2\x80\x94 Light MD Viewer");
-  host::watch(full);
+  polling = !host::watch(full);
+  stamp = now;
+  retry = emptied = false;
+  host::set_timer(TIMER_FILE, polling ? 1000 : 60);  // it may have changed before the watch began
   return true;
 }
 
 void App::rebuild(const std::string& data, bool same) {
   data_seen = data;
   int kept_scroll = scroll;
+  uint32_t top = top_offset();
+  int into = scroll - y_of(top);
+  std::string was = std::move(doc.text);
   // Pictures the new text still has stay up until they are read again, so a reload does not move the page.
   std::unordered_multimap<std::string, Image> old;
   for (size_t i = 0; i < images.size(); i++) if (images[i].handle) old.emplace(doc.images[i].src, images[i]);
@@ -106,7 +114,17 @@ void App::rebuild(const std::string& data, bool same) {
   if (!same) { scroll = outline_scroll = 0; front_open = false; }
   relayout(false);
   if (same) {
-    set_scroll(kept_scroll);
+    // Stay on the text being read when lines are added or removed above it.
+    const std::string& is = doc.text;
+    size_t most = std::min(was.size(), is.size()), head = 0, tail = 0;
+    while (head < most && was[head] == is[head]) head++;
+    while (tail < most - head && was[was.size() - 1 - tail] == is[is.size() - 1 - tail]) tail++;
+    bool below = top >= was.size() - tail && was != is;
+    set_scroll(kept_scroll && below ? y_of((uint32_t)(top + is.size() - was.size())) + into : kept_scroll);
+    const char* where = "Updated";
+    if (was != is && y_of((uint32_t)head) >= scroll + H) where = "Updated below";
+    else if (below && scroll) where = "Updated above";
+    show_toast(where, 1500);
   } else if (int at = settings.place(path)) {
     go_to((uint32_t)at, 0);
   }
@@ -115,13 +133,31 @@ void App::rebuild(const std::string& data, bool same) {
   host::invalidate();
 }
 
-void App::file_changed() {
-  std::string data;
+void App::check_file() {
   if (path.empty()) return;
-  if (!host::read_file(path, data)) {
-    host::set_title(base_name(path) + " (missing) \xE2\x80\x94 Light MD Viewer");
+  auto began = std::chrono::steady_clock::now();
+  if (retry) polling = !host::watch(path);  // the folder may have been replaced too
+  uint64_t now = host::file_stamp(path);
+  if (retry || now != stamp) {
+    stamp = now;
+    read_again();
+  }
+  // A server that has gone away can take seconds to say so. Wait longer before asking it again.
+  int took = (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+  if (retry || polling) host::set_timer(TIMER_FILE, std::max(emptied ? 300 : 1000, std::min(took, 3000) * 20));
+}
+
+void App::read_again() {
+  std::string data;
+  retry = !host::read_file(path, data);
+  if (retry) {
+    bool there = host::file_stamp(path) != 0;  // if so, an editor has it locked
+    if (!there) host::set_title(base_name(path) + " (missing) \xE2\x80\x94 Light MD Viewer");
     return;
   }
+  // Many editors empty the file and then write it. Look twice before showing nothing.
+  emptied = data.empty() && !data_seen.empty() && !emptied;
+  if (emptied) { retry = true; return; }
   host::set_title(base_name(path) + " \xE2\x80\x94 Light MD Viewer");
   auto lost = std::remove(gone.begin(), gone.end(), path);
   if (lost != gone.end()) {
@@ -328,9 +364,9 @@ void App::set_theme() {
 
 void App::system_theme_changed() { if (!settings.theme) set_theme(); }
 
-void App::show_toast(const std::string& s) {
+void App::show_toast(const std::string& s, int ms) {
   toast = s;
-  host::set_timer(TIMER_TOAST, 800);
+  host::set_timer(TIMER_TOAST, ms);
   host::invalidate();
 }
 
@@ -411,6 +447,7 @@ bool App::load_image(const std::string& file, Image& slot) {
 }
 
 void App::timer(TimerId id) {
+  if (id == TIMER_FILE) return check_file();
   if (id == TIMER_TOAST) toast.clear();
   else if (id == TIMER_COPIED) copied = -1;
   else if (id == TIMER_IMAGES) {
