@@ -37,6 +37,7 @@ struct Engine {
   bool first = true;  // no top margin before the first block of a container
   int box = -1;
   std::vector<Atom> atoms;
+  int blanks = 0;     // table cells drawn without a node behind them
 
   int px(float css) const { return (int)(css * p.scale + 0.5f); }
   int em(float e) const { return px(e * 16); }
@@ -320,7 +321,7 @@ struct Engine {
       out.boxes.push_back({x, y, width, 0, total, 0, id});
     }
     box = b;
-    int row = 0, blanks = 0;
+    int row = 0;
     for (int r = t.child; r >= 0; r = d.nodes[r].next, row++) {
       int cx = x, bottom = y;
       size_t deco0 = out.decos.size();

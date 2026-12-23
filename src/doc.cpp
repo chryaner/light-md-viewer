@@ -97,7 +97,6 @@ struct Builder {
   const char *src = nullptr, *src_end = nullptr, *at = nullptr;  // `at` is how far parsing has come
   const char* skip_to = nullptr;  // the tag that will end `skip`
   bool no_script_end = false, no_style_end = false;
-  int width = 0;           // columns of the current table
   uint32_t line0 = 0, col = 0;  // where the current line of code starts, and its width so far
   bool pre = false;
 
@@ -307,12 +306,21 @@ struct Builder {
 
   bool html_block = false;
 
+  const char* skip_end(const char* s, const char* end) const {
+    for (;; s++) {
+      s = std::search(s, end, skip.begin(), skip.end(), [](char a, char b) { return lower(a) == b; });
+      if (s == end) return end;
+      const char* after = s + skip.size();
+      if (after < end && (*after == '>' || *after == '/' || is_space(*after))) return s;
+    }
+  }
+
   void raw_html(const char* s, size_t len) {
     const char* end = s + len;
     while (s < end) {
       if (!skip.empty()) {
         // Code is full of '<', so nothing but the closing tag counts.
-        s = std::search(s, end, skip.begin(), skip.end(), [](char a, char b) { return lower(a) == b; });
+        s = skip_end(s, end);
         if (s == end) return;
         s = std::find(s, end, '>');
         if (s < end) s++;
@@ -368,7 +376,7 @@ struct Builder {
     if (skip.empty()) return;
     bool& never = skip == "</script" ? no_script_end : no_style_end;
     if (!skip_to && !never) {
-      skip_to = std::search(at, src_end, skip.begin(), skip.end(), [](char a, char b) { return lower(a) == b; });
+      skip_to = skip_end(at, src_end);
       never = skip_to == src_end;
     }
     if (never || at > skip_to) skip.clear();
@@ -395,7 +403,7 @@ struct Builder {
     for (const char* p = from; p < s; p++) { if (*p == '\\') p++; else bars += *p == '|'; }
     int c = row_start ? std::max(0, bars - 1) : column_was + bars;
     Node& n = d.nodes[leaf];
-    n.num = std::max(n.num, std::min(c, width - 1));
+    n.num = std::max(n.num, c);
     column_was = n.num;
     column = n.num + 1;
     placed = true;
@@ -500,7 +508,7 @@ int enter_block(MD_BLOCKTYPE t, void* detail, void* u) {
     case MD_BLOCK_P: b.open(K_PARA); break;
     case MD_BLOCK_CODE: b.lang = attr_text(((MD_BLOCK_CODE_DETAIL*)detail)->lang); b.open(K_CODE); break;
     case MD_BLOCK_HTML: b.close_implied(); b.html.clear(); b.html_block = true; break;
-    case MD_BLOCK_TABLE: { int n = b.push(K_TABLE); b.d.nodes[n].num = (int)((MD_BLOCK_TABLE_DETAIL*)detail)->col_count; b.width = b.d.nodes[n].num; b.columns.clear(); break; }
+    case MD_BLOCK_TABLE: { int n = b.push(K_TABLE); b.d.nodes[n].num = (int)((MD_BLOCK_TABLE_DETAIL*)detail)->col_count; b.columns.clear(); break; }
     case MD_BLOCK_TR: b.push(K_ROW); b.column = b.column_was = 0; b.row_start = true; break;
     case MD_BLOCK_TH:
     case MD_BLOCK_TD: {

@@ -124,6 +124,8 @@ static void test_parse() {
   d = parse("|a|b|c|d|\n|-|-|:-:|-:|\n|1||3|4|\n||2||**y**|\n5||`7`|8\n|| |e\\|f|g|\n");
   CHECK(cell("1") == 0 && cell("3") == 21 && cell("4") == 32 && cell("2") == 10 && cell("y") == 32);
   CHECK(cell("5") == 0 && cell("7") == 21 && cell("8") == 32 && cell("e|f") == 21 && cell("g") == 32);
+  d = parse("|a|b|\n|-|-|\n|1||extra|\n");
+  CHECK(cell("extra") == 20);
   d = parse("|a|b|\r|-|-|\r|1|2|\r|3|4|\r");
   CHECK(cell("2") == 10 && cell("4") == 10);
   d = parse("|a|b|\n|-|-|\n|[x](a.md \"a\\|b\")|y|\n");
@@ -213,6 +215,8 @@ static void test_regressions() {
   CHECK(d.text.find("after") != std::string::npos && d.text.find("visible") != std::string::npos);
   d = parse("<div>\n<style>\n.a { }\n\n    .b { }\n    </style>\n\nvisible\n");
   CHECK(d.text.find("visible") != std::string::npos && d.text.find(".b") == std::string::npos);
+  d = parse("<div>\n<script>\na;\n\n    s = \"</script\" + 1;\n\nhidden\n</script>\n</div>\n\nvisible\n");
+  CHECK(d.text.find("visible") != std::string::npos && d.text.find("hidden") == std::string::npos);
   d = parse("a <img\nsrc=\"l.png\"\nwidth=\"20\"> b <!-- x\ny > z --> c");
   CHECK(d.images.size() == 1 && d.images[0].w == 20 && leaf(d, K_PARA) == "a \xEF\xBF\xBC b  c");
   d = parse("<a href=\"http://x/?a=1&amp;b=2\">s</a> <img src=x alt=\"Q&amp;A\">");
