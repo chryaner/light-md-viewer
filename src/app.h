@@ -27,7 +27,7 @@ void set_clipboard(const std::string& utf8);
 std::string get_clipboard();
 bool watch(const std::string& path);           // sets TIMER_FILE on a change. False if changes may go unreported
 uint64_t file_stamp(const std::string& path);  // differs once the file has changed, 0 if it is not there
-void ask_stamp(const std::string& path);       // the same from another thread, answers through App::stamped
+void ask_stamp(const std::string& path, int id);  // the same from another thread, answers through App::stamped
 bool system_dark();
 void theme_changed(bool dark);
 void message(const std::string& text, bool error);
@@ -88,7 +88,7 @@ struct App {
   void wheel(int x, int y, float dx, float dy, int mods);
   void timer(TimerId id);
   void check_file();
-  void stamped(const std::string& file, uint64_t now);
+  void stamped(int id, uint64_t now);
   void dialog_result(DialogKind kind, const std::string& path);
   void system_theme_changed();
   void navigate(int dir);
@@ -174,6 +174,7 @@ struct App {
   size_t next_image = 0;
   std::string data_seen;
   uint64_t stamp = 0;
+  int request = 0;
   bool polling = false, retry = false, emptied = false, asking = false, again = false;
   std::chrono::steady_clock::time_point changed;
   Settings loaded;

@@ -125,10 +125,10 @@ std::string resolve_local(const std::string& dir, const std::string& ref) {
 #else
   size_t colon = r.find(':');
   if (colon != std::string::npos && r.find('/') > colon) return "";
-  std::filesystem::path full = std::filesystem::path(r[0] == '/' ? r : dir + "/" + r).lexically_normal();
+  std::string full = r[0] == '/' ? r : dir + "/" + r;
   // The automounter connects to whatever host is named under /net.
-  if (full.string().compare(0, 5, "/net/") == 0 && dir.compare(0, 5, "/net/")) return "";
-  return full.string();
+  if (std::filesystem::path(full).lexically_normal().string().compare(0, 5, "/net/") == 0 && dir.compare(0, 5, "/net/")) return "";
+  return full;
 #endif
 }
 

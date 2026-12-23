@@ -21,7 +21,7 @@
 #endif
 
 static int due[TIMER_COUNT];
-static int asked = 0;
+static int asked = 0, last_id = 0;
 static bool locked = false, remote = false;
 static std::string clip, opened_url, last_message, last_title;
 static bool slurp(const std::string& p, std::string& out) {
@@ -48,7 +48,7 @@ uint64_t file_stamp(const std::string& p) {
   static uint64_t n = 1;
   return std::filesystem::exists(p) ? ++n : 0;
 }
-void ask_stamp(const std::string&) { asked++; }
+void ask_stamp(const std::string&, int id) { asked++; last_id = id; }
 bool system_dark() { return false; }
 void theme_changed(bool) {}
 void message(const std::string& s, bool) { last_message = s; }
@@ -64,7 +64,7 @@ std::string full_path(const std::string& p) { return p; }
 
 static void look(App& a) {
   a.timer(TIMER_FILE);
-  a.stamped(a.path, host::file_stamp(a.path));
+  a.stamped(last_id, host::file_stamp(a.path));
 }
 
 static int failed = 0, ran = 0;
@@ -110,6 +110,7 @@ static void test_util() {
   CHECK(resolve_local("/docs", "img/a%20b.png?x#y") == "/docs/img/a b.png");
   CHECK(resolve_local("/docs", "/root.png") == "/root.png");
   CHECK(resolve_local("/docs", "/net/host/x.png") == "" && resolve_local("/docs", "a/../../net/host/x.png") == "");
+  CHECK(resolve_local("/docs", "a/../b.md") == "/docs/a/../b.md");
   CHECK(resolve_local("/net/host/docs", "x.png") == "/net/host/docs/x.png");
 #endif
 }
@@ -420,9 +421,9 @@ static void test_regressions() {
   a.timer(TIMER_FILE);
   a.timer(TIMER_FILE);
   CHECK(asked == before + 1);
-  a.stamped("t_other.md", 0);
+  a.stamped(last_id - 1, 0);
   CHECK(last_title.find("missing") == std::string::npos);
-  a.stamped(a.path, 0);
+  a.stamped(last_id, 0);
   CHECK(last_title.find("missing") != std::string::npos && due[TIMER_FILE] == 60);
   look(a);
   CHECK(last_title.find("missing") == std::string::npos);

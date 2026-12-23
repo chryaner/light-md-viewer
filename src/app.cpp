@@ -139,11 +139,11 @@ void App::check_file() {
   if (path.empty()) return;
   if (asking) { again = true; return; }
   asking = true;
-  host::ask_stamp(path);
+  host::ask_stamp(path, ++request);
 }
 
-void App::stamped(const std::string& file, uint64_t now) {
-  if (!asking || file != path) return;
+void App::stamped(int id, uint64_t now) {
+  if (!asking || id != request) return;
   asking = false;
   if (printing) return host::set_timer(TIMER_FILE, 1000);
   // Some disks keep time to two seconds, too coarse to tell a second save from the first.
@@ -151,7 +151,7 @@ void App::stamped(const std::string& file, uint64_t now) {
   if (!now) {
     host::set_title(base_name(path) + " (missing) \xE2\x80\x94 Light MD Viewer");
     retry = true;
-  } else if (retry || recent || now != stamp) {
+  } else if (retry || (recent && !polling) || now != stamp) {
     polling = !host::watch(path);  // the folder may have been replaced too
     stamp = now;
     read_again();

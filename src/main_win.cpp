@@ -123,18 +123,27 @@ uint64_t file_stamp(const std::string& path) {
                          OPEN_EXISTING, 0, nullptr);
   if (f == INVALID_HANDLE_VALUE) return 0;
   BY_HANDLE_FILE_INFORMATION a = {};
-  GetFileInformationByHandle(f, &a);
+  bool ok = GetFileInformationByHandle(f, &a);
   CloseHandle(f);
+  WIN32_FILE_ATTRIBUTE_DATA b;
+  if (!ok) {
+    if (!GetFileAttributesExW(wide(path).c_str(), GetFileExInfoStandard, &b)) return 0;
+    a.ftLastWriteTime = b.ftLastWriteTime;
+    a.nFileSizeLow = b.nFileSizeLow;
+  }
   uint64_t h = 1;
   for (DWORD v : {a.ftLastWriteTime.dwLowDateTime, a.ftLastWriteTime.dwHighDateTime, a.ftCreationTime.dwLowDateTime,
                   a.ftCreationTime.dwHighDateTime, a.nFileSizeLow, a.nFileSizeHigh, a.nFileIndexLow}) h = (h ^ v) * 0x100000001B3;
   return h | 1;
 }
 
-void ask_stamp(const std::string& path) {
-  std::thread([path] {
-    auto* answer = new std::pair<std::string, uint64_t>(path, file_stamp(path));
-    if (!PostMessageW(win, WM_STAMP, 0, (LPARAM)answer)) delete answer;
+void ask_stamp(const std::string& path, int id) {
+  std::thread([path, id] {
+    auto* answer = new std::pair<int, uint64_t>(id, file_stamp(path));
+    while (!PostMessageW(win, WM_STAMP, 0, (LPARAM)answer)) {  // fails while the queue is full
+      if (!IsWindow(win)) { delete answer; return; }
+      Sleep(100);
+    }
   }).detach();
 }
 
@@ -390,7 +399,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_STAMP: {
-      auto* answer = (std::pair<std::string, uint64_t>*)lp;
+      auto* answer = (std::pair<int, uint64_t>*)lp;
       app.stamped(answer->first, answer->second);
       delete answer;
       return 0;

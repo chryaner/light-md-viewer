@@ -250,9 +250,9 @@ uint64_t file_stamp(const std::string& path) {
   return h | 1;
 }
 
-void ask_stamp(const std::string& path) {
-  std::thread([path] {
-    auto* answer = new std::pair<std::string, uint64_t>(path, file_stamp(path));
+void ask_stamp(const std::string& path, int id) {
+  std::thread([path, id] {
+    auto* answer = new std::pair<int, uint64_t>(id, file_stamp(path));
     if (write(stamps[1], &answer, sizeof answer) != sizeof answer) delete answer;
   }).detach();
 }
@@ -643,7 +643,7 @@ int main(int argc, char** argv) {
         }
     }
     if (fds[4].revents & POLLIN) {
-      std::pair<std::string, uint64_t>* answer;
+      std::pair<int, uint64_t>* answer;
       if (read(stamps[0], &answer, sizeof answer) == sizeof answer) {
         app.stamped(answer->first, answer->second);
         delete answer;
