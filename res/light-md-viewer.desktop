@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Light MD Viewer
+Comment=Read-only Markdown viewer
+Exec=light-md-viewer %f
+Icon=light-md-viewer
+Terminal=false
+Categories=Utility;Viewer;
+MimeType=text/markdown;text/x-markdown;

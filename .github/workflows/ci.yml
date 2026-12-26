@@ -2,31 +2,60 @@ name: CI
 
 on:
   push:
-    # Tags as well as main, for the same reason as in security.yml: a tag can point at a commit
-    # that never landed on main, and that is the commit a release is built from.
     branches: [main]
     tags: ['v*']
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  check:
+  windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          node-version: '22'
-          cache: npm
-
-      - run: npm ci
-      - run: npm run vendor
-      - run: npm run lint
-      - run: npm test
-
-      # Boots the real Electron app: it must reach ready-to-show and exit cleanly. The app only
-      # quits from inside ready-to-show, so a regression that never fires it would otherwise hang
-      # here until the six-hour job limit instead of failing in seconds.
+          persist-credentials: false
+      - run: cmake -S . -B out -A x64
+      - run: cmake --build out --config Release --target light-md-viewer tests
+      - run: out/Release/tests.exe
+      # Opens a real window, draws the document, and exits.
       - name: Smoke test
-        timeout-minutes: 5
-        run: npx electron . --smoke
+        timeout-minutes: 2
+        run: |
+          $p = Start-Process out/Release/light-md-viewer.exe 'README.md --smoke' -PassThru -Wait -RedirectStandardOutput smoke.txt
+          Get-Content smoke.txt
+          if ($p.ExitCode -ne 0 -or -not (Select-String ready smoke.txt)) { exit 1 }
+      - name: Install, uninstall
+        timeout-minutes: 3
+        run: |
+          scripts/setup.ps1 -Version 0.0.0 -Exe "$PWD/out/Release/light-md-viewer.exe" -Out "$PWD/test-setup.exe"
+          $dir = "$env:LOCALAPPDATA\Programs\Light MD Viewer"
+          $key = 'HKCU:\Software\Classes\LightMDViewer.md'
+          $p = Start-Process ./test-setup.exe /S -PassThru -Wait
+          if ($p.ExitCode -ne 0 -or -not (Test-Path "$dir\light-md-viewer.exe") -or -not (Test-Path $key)) { throw 'install' }
+          Start-Process "$dir\uninstall.exe" "/S _?=$dir" -Wait
+          if ((Test-Path "$dir\light-md-viewer.exe") -or (Test-Path $key)) { throw 'uninstall' }
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libx11-dev libcairo2-dev libpango1.0-dev xvfb
+      - run: cmake -S . -B out && cmake --build out --target light-md-viewer tests -j
+      - run: out/tests
+      - name: Smoke test
+        timeout-minutes: 2
+        run: xvfb-run -a out/light-md-viewer README.md --smoke
+      - name: Fuzz with sanitizers
+        run: tests/fuzz.sh 500
+
+  vendored:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: sh scripts/check-md4c.sh

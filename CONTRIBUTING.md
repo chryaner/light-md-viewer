@@ -1,39 +1,50 @@
 # Contributing
 
-Plain JavaScript. No bundler, no framework, no TypeScript, no runtime dependencies in the app that
-ships. Please keep it that way.
+C++17, no dependencies beyond the operating system. Please keep it that way.
 
-## Setup
+## Build
+
+Windows needs Visual Studio 2022 or its Build Tools:
 
 ```
-git clone https://github.com/chryaner/light-md-viewer.git
-cd light-md-viewer
-npm install
-npm start
+cmake -S . -B out -A x64
+cmake --build out --config Release --target light-md-viewer tests
 ```
 
-Node.js 22 and npm, on Windows. That is what CI runs. Open a file while developing with
-`npx electron . path\to\file.md`.
+The installer needs [NSIS](https://nsis.sourceforge.io) 3:
 
-## Scripts
+```
+makensis /DVERSION=0.2.0 /DEXE=C:\full\path\light-md-viewer.exe /DOUT=C:\full\path\setup.exe res/setup.nsi
+```
 
-| Script           | What it does                                                                                                                           |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm start`      | Runs the app from source.                                                                                                              |
-| `npm run vendor` | Copies marked, DOMPurify and highlight.js into `renderer/vendor/`, which is committed. Only needed after changing the pinned versions. |
-| `npm run lint`   | ESLint, then `prettier --check`. `lint:fix` runs both and rewrites what it can. `renderer/vendor/` is third-party and is never linted. |
-| `npm test`       | Node's test runner over `test/`.                                                                                                       |
-| `npm run build`  | Builds the installer and the portable `.exe` into `dist/`.                                                                             |
-| `npm run scan`   | Hashes and virus-scans whatever is in `dist/`.                                                                                         |
+Linux needs a compiler, CMake and three development packages:
+
+```
+sudo apt install g++ cmake pkg-config libx11-dev libcairo2-dev libpango1.0-dev
+cmake -S . -B out
+cmake --build out --target light-md-viewer tests
+```
+
+## Test
+
+| Command                               | Does                                                  |
+| ------------------------------------- | ----------------------------------------------------- |
+| `tests`                               | Unit tests.                                           |
+| `tests --shot in.md out.bmp 900 700`  | Draws the app to a file, without opening a window.    |
+| `tests --bench in.md`                 | Times parsing, layout and scrolling.                  |
+| `tests/fuzz.sh`                       | Damaged documents under ASan and UBSan. Linux.        |
+| `light-md-viewer in.md --smoke`       | Opens a window, draws once, prints the time, exits.   |
+
+`tests` is in `out/Release` on Windows and `out` on Linux. `--shot` writes `.png` there and takes
+actions such as `outline`, `find:word` and `theme:2` after the size.
 
 ## Pull requests
 
-- Run `npm run lint` and `npm test` before opening one. CI runs both, plus a smoke boot.
-- One change per PR. Say how you checked it by hand, since most of this app is visual.
-- Add or update tests when you touch a unit-tested module in `main/` or `renderer/lib.js`.
-- Add a `CHANGELOG.md` entry under `Unreleased` for anything a user would notice.
+- Run the tests. CI runs them on both systems, plus the fuzzer.
+- One change per PR. Most of this is visual, so attach a `--shot`.
+- Add a `CHANGELOG.md` line for anything a user would notice.
 
 ## Scope
 
-This is a read-only viewer for one file. Editing, tabs, a file tree, plugins and anything that uses
-the network are out. Open an issue before building something large.
+A read-only viewer for one file. Editing, tabs, a file tree, plugins and the network are out. Open
+an issue before building something large.

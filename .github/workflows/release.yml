@@ -2,129 +2,91 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
 
-# Default-deny for the workflow; the one job below asks for exactly what it needs.
 permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: windows-latest
-    # A job-level block REPLACES the workflow-level one, so contents: write has to be
-    # re-stated here or the release upload fails with 403.
-    permissions:
-      contents: write # create the release and upload its assets
-      id-token: write # mint the OIDC token Sigstore signs the provenance with
-      attestations: write # store the attestation against this repository
+  linux:
+    # The oldest supported Ubuntu, so the binary runs on anything newer.
+    runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          node-version: '22'
-          cache: npm
+          persist-credentials: false
+      - run: sh scripts/check-md4c.sh
+      - run: sudo apt-get update && sudo apt-get install -y libx11-dev libcairo2-dev libpango1.0-dev
+      - run: cmake -S . -B out && cmake --build out --target light-md-viewer tests -j && out/tests
+      - run: |
+          mkdir light-md-viewer
+          cp out/light-md-viewer LICENSE res/light-md-viewer.desktop light-md-viewer/
+          cp docs/icon.png light-md-viewer/light-md-viewer.png
+          tar czf "light-md-viewer-${GITHUB_REF_NAME#v}-linux-x64.tar.gz" light-md-viewer
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux
+          path: '*.tar.gz'
 
-      - run: npm ci
+  windows:
+    needs: linux
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux
+          path: dist
+      - run: cmake -S . -B out -A x64
+      - run: cmake --build out --config Release --target light-md-viewer tests
+      - run: out/Release/tests.exe
+      - run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $exe = "$PWD/dist/light-md-viewer-$version-windows-x64.exe"
+          Copy-Item out/Release/light-md-viewer.exe $exe
+          scripts/setup.ps1 -Version $version -Exe $exe -Out "$PWD/dist/light-md-viewer-$version-windows-x64-setup.exe"
 
-      # Ordering is load-bearing: this compares the committed renderer/vendor/ against the
-      # freshly installed packages, so it has to run BEFORE `npm run vendor` overwrites those
-      # files. After it, the check would only compare node_modules with a copy of itself and
-      # could never fail. A tag can point at any commit, so this is also what stops a release
-      # built from a tree whose vendored libraries never passed the checks in security.yml.
-      - run: npm run verify:vendor
-      - run: npm run vendor
-      - run: npm run build
+      # A detection stops the release, and so does a scan that did not run.
+      - run: scripts/scan.ps1 -Dir dist -RequireScan
 
-      # This gate is the whole trust story for unsigned binaries, so it must be able to stop a
-      # release. scan:release is `npm run scan` plus --require-scan, which makes "no scanner
-      # verdict at all" a failure too: if a future runner image ships without Defender, that
-      # must be loud rather than a release with no antivirus evidence attached to it. It is a
-      # named script rather than `npm run scan -- --require-scan` so that no shell can drop the
-      # flag on the way through and quietly turn the gate off.
-      - name: Malware scan
-        run: npm run scan:release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: dist
 
-      - name: Generate SHA256SUMS.txt
-        shell: pwsh
-        run: |
-          Set-Location dist
-          Get-ChildItem -Filter *.exe | ForEach-Object {
-            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
-          } | Set-Content -Encoding utf8 SHA256SUMS.txt
-          Get-Content SHA256SUMS.txt
-
-      # Signs a SLSA provenance statement over the exact bytes uploaded below, tying them
-      # to this repository, this commit and this workflow run. It has to run after the
-      # build and before the upload, in this job: anything that rewrites an .exe
-      # afterwards would silently invalidate the attestation.
-      # Forward slashes on purpose: the glob library does not match Windows separators.
-      # Pinned to a full commit SHA like every other third-party action here, and for a
-      # sharper reason: this step runs with the signing credentials and with the finished
-      # binaries on disk, so a moved tag could substitute them and attest the substitute.
-      - name: Attest build provenance
-        id: attest
+  # The only job that can sign or publish. It runs no code from this repository.
+  publish:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write # signs the provenance
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      - run: cd dist && tr -d '\r' < SHA256SUMS.txt | sha256sum -c
+      - id: attest
         uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
-          subject-path: 'dist/*.exe'
+          subject-path: |
+            dist/*.exe
+            dist/*.tar.gz
+      # Lets a download be checked without a GitHub account.
+      - run: cp '${{ steps.attest.outputs.bundle-path }}' dist/attestation.jsonl
 
-      # Published as a release asset so the provenance can be checked with `--bundle`,
-      # which needs no GitHub account. Without it, verification requires a logged-in
-      # `gh` because the attestations REST endpoint demands a token even for public repos.
-      - name: Stage attestation bundle for release
-        shell: pwsh
-        run: Copy-Item '${{ steps.attest.outputs.bundle-path }}' dist/attestation.jsonl
-
-      # Third-party action, pinned to a full commit SHA: a moved tag must not be able to
-      # swap the binaries and regenerate matching hashes/scan reports on the way out.
-      - name: Publish release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          draft: false
-          # Never publish without the scan evidence the verification story depends on.
           fail_on_unmatched_files: true
           files: |
             dist/*.exe
+            dist/*.tar.gz
             dist/SHA256SUMS.txt
             dist/SCAN-REPORT.md
-            dist/scan-report.json
             dist/attestation.jsonl
-          # NOTE: the --signer-workflow value below hardcodes this file's path. If this
-          # workflow is ever renamed or moved, update it here too, or every published
-          # verification command starts failing and looks like a bad download.
           body: |
-            ### Verifying this download
-
-            These builds are **not** code-signed, so Windows SmartScreen will warn about
-            them. Nothing below makes that warning go away. What it does give you is a
-            way to confirm, without trusting the maintainer, that the file you downloaded
-            is exactly what this repository's public CI built from this tag.
-
-            Replace `FILE.exe` with the file you downloaded.
-
-            **1. Check the hash.** It must appear in `SHA256SUMS.txt`:
-
-            ```
-            certutil -hashfile FILE.exe SHA256
-            ```
-
-            **2. Check the build provenance.** This proves the file was produced by
-            `.github/workflows/release.yml` in this repository, on a GitHub-hosted runner,
-            and not by anyone else. Needs the [GitHub CLI](https://cli.github.com) and a
-            `gh auth login`:
-
-            ```
-            gh attestation verify FILE.exe --repo ${{ github.repository }} --signer-workflow ${{ github.repository }}/.github/workflows/release.yml --deny-self-hosted-runners
-            ```
-
-            No GitHub account? Download `attestation.jsonl` from this release and pass it
-            with `--bundle`; that reads the signature from the file instead of from GitHub's
-            API, so it needs no login:
-
-            ```
-            gh attestation verify FILE.exe --repo ${{ github.repository }} --signer-workflow ${{ github.repository }}/.github/workflows/release.yml --deny-self-hosted-runners --bundle attestation.jsonl
-            ```
-
-            **3. Read `SCAN-REPORT.md`.** It holds the Windows Defender scan result and
-            VirusTotal links for these exact hashes.
+            [SECURITY.md](https://github.com/chryaner/light-md-viewer/blob/main/SECURITY.md#verifying-a-download) has the commands to verify a download.
