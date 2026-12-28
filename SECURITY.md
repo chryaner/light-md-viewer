@@ -21,7 +21,8 @@ that warning.
 
 ## Verifying a download
 
-Compare the hash with `SHA256SUMS.txt` on the release page:
+Compare the hash with the one GitHub shows beside the file on the release page, or with
+`SHA256SUMS.txt` in `verify.zip`:
 
 ```
 certutil -hashfile FILE SHA256
@@ -36,7 +37,8 @@ gh attestation verify FILE --repo chryaner/light-md-viewer --signer-workflow chr
 
 A pass means those bytes came out of this repository's release workflow, on a GitHub runner, from
 the commit it prints. Keep both long flags: without them any workflow on any machine passes. Add
-`--bundle attestation.jsonl` from the release to check without a GitHub account.
+`--bundle attestation.jsonl`, from `verify.zip`, to check without a GitHub account. `verify.zip` also
+has the virus scan report.
 
 ## Automated checks
 

@@ -22,7 +22,7 @@ jobs:
           mkdir light-md-viewer
           cp out/light-md-viewer LICENSE res/light-md-viewer.desktop light-md-viewer/
           cp docs/icon.png light-md-viewer/light-md-viewer.png
-          tar czf "light-md-viewer-${GITHUB_REF_NAME#v}-linux-x64.tar.gz" light-md-viewer
+          tar czf "light-md-viewer-${GITHUB_REF_NAME#v}-linux.tar.gz" light-md-viewer
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux
@@ -44,9 +44,9 @@ jobs:
       - run: out/Release/tests.exe
       - run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          $exe = "$PWD/dist/light-md-viewer-$version-windows-x64.exe"
+          $exe = "$PWD/dist/light-md-viewer-$version-windows-portable.exe"
           Copy-Item out/Release/light-md-viewer.exe $exe
-          scripts/setup.ps1 -Version $version -Exe $exe -Out "$PWD/dist/light-md-viewer-$version-windows-x64-setup.exe"
+          scripts/setup.ps1 -Version $version -Exe $exe -Out "$PWD/dist/light-md-viewer-$version-windows-setup.exe"
 
       # A detection stops the release, and so does a scan that did not run.
       - run: scripts/scan.ps1 -Dir dist -RequireScan
@@ -76,17 +76,31 @@ jobs:
           subject-path: |
             dist/*.exe
             dist/*.tar.gz
-      # Lets a download be checked without a GitHub account.
-      - run: cp '${{ steps.attest.outputs.bundle-path }}' dist/attestation.jsonl
+      # One file for the few who check a download, so the page lists little else.
+      - run: |
+          cp '${{ steps.attest.outputs.bundle-path }}' dist/attestation.jsonl
+          cd dist && zip verify.zip SHA256SUMS.txt SCAN-REPORT.md attestation.jsonl
+      - run: |
+          files="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/light-md-viewer-${GITHUB_REF_NAME#v}"
+          docs="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
+          cat > notes.md <<EOF
+          | Download | |
+          | --- | --- |
+          | [**Windows installer**]($files-windows-setup.exe) | Recommended |
+          | [Windows, no install]($files-windows-portable.exe) | One file, run it from anywhere |
+          | [Linux]($files-linux.tar.gz) | Unpack and run |
+
+          For 64-bit Intel and AMD computers. Windows will warn about an unknown publisher: choose **More info**, then **Run anyway**.
+
+          [What changed]($docs/CHANGELOG.md) · [Check a download]($docs/SECURITY.md#verifying-a-download)
+          EOF
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
+          name: Light MD Viewer ${{ github.ref_name }}
           fail_on_unmatched_files: true
           files: |
             dist/*.exe
             dist/*.tar.gz
-            dist/SHA256SUMS.txt
-            dist/SCAN-REPORT.md
-            dist/attestation.jsonl
-          body: |
-            [SECURITY.md](https://github.com/chryaner/light-md-viewer/blob/main/SECURITY.md#verifying-a-download) has the commands to verify a download.
+            dist/verify.zip
+          body_path: notes.md

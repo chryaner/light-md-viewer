@@ -27,9 +27,9 @@ That is [`sample.md`](sample.md) from this repository.
 
 From the [Releases page](https://github.com/chryaner/light-md-viewer/releases):
 
-- **Windows:** `...-windows-x64-setup.exe` installs for your user, without administrator rights, and
-  adds the viewer to "Open with" for `.md` files. `...-windows-x64.exe` is the program alone, to run
-  from anywhere.
+- **Windows:** `...-windows-setup.exe` installs for your user, without administrator rights, and
+  adds the viewer to "Open with" for `.md` files. `...-windows-portable.exe` is the program alone,
+  to run from anywhere.
 - **Linux:** unpack the `.tar.gz` and run it. **Add to "Open with"** is in the `...` menu.
 
 The Linux build needs X11 or XWayland, Cairo and Pango, which desktop distributions already have.
