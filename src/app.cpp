@@ -349,7 +349,7 @@ void App::run(Cmd c) {
       break;
     }
     case C_CLEAR_RECENT: settings.recent.clear(); settings.places.clear(); opened.clear(); gone.clear(); cleared = true; break;
-    case C_ABOUT: host::message("Light MD Viewer " VERSION "\nA read-only Markdown viewer.\n\nParser: MD4C, \xC2\xA9 Martin Mit\xC3\xA1\xC5\xA1, MIT licence.", false); break;
+    case C_ABOUT: host::message("Light MD Viewer " VERSION "\nA read-only Markdown viewer.\n\n\xC2\xA9 2026 Eiliya Raizis, MIT licence.\nParser: MD4C, \xC2\xA9 Martin Mit\xC3\xA1\xC5\xA1, MIT licence.", false); break;
     case C_EXIT: host::quit(); break;
     case C_MENU: menu_open ? close_menu() : open_menu(); break;
     case C_BACK: navigate(-1); break;
